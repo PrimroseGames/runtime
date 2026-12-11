@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 using Internal.NativeFormat;
 
@@ -282,14 +283,26 @@ namespace Internal.TypeSystem
 
             public sealed class InstantiatedTypeKeyHashtable : LockFreeReaderHashtable<InstantiatedTypeKey, InstantiatedType>
             {
+                // Type hash codes are built from names, and every runtime determined type hashes as __Canon,
+                // so the shared instantiations the JIT asks for during codegen all followed one probe sequence.
+                // The table matches types by reference, so their identities are a consistent hash.
+                private static int LookupHashCode(TypeDesc typeDef, Instantiation instantiation)
+                {
+                    var hashCode = default(HashCode);
+                    hashCode.Add(RuntimeHelpers.GetHashCode(typeDef));
+                    for (int i = 0; i < instantiation.Length; i++)
+                        hashCode.Add(RuntimeHelpers.GetHashCode(instantiation[i]));
+                    return hashCode.ToHashCode();
+                }
+
                 protected override int GetKeyHashCode(InstantiatedTypeKey key)
                 {
-                    return VersionResilientHashCode.GenericInstanceHashCode(key._typeDef.GetHashCode(), key._instantiation);
+                    return LookupHashCode(key._typeDef, key._instantiation);
                 }
 
                 protected override int GetValueHashCode(InstantiatedType value)
                 {
-                    return value.GetHashCode();
+                    return LookupHashCode(value.GetTypeDefinition(), value.Instantiation);
                 }
 
                 protected override bool CompareKeyToValue(InstantiatedTypeKey key, InstantiatedType value)
@@ -480,14 +493,18 @@ namespace Internal.TypeSystem
 
             public sealed class MethodForInstantiatedTypeKeyHashtable : LockFreeReaderHashtable<MethodForInstantiatedTypeKey, MethodForInstantiatedType>
             {
+                // The method's own hash code inherits the owning type's collisions, so lookups hash identities.
+                private static int LookupHashCode(MethodDesc typicalMethodDef, TypeDesc owningType)
+                    => HashCode.Combine(RuntimeHelpers.GetHashCode(typicalMethodDef), RuntimeHelpers.GetHashCode(owningType));
+
                 protected override int GetKeyHashCode(MethodForInstantiatedTypeKey key)
                 {
-                    return key._hashcode;
+                    return LookupHashCode(key._typicalMethodDef, key._instantiatedType);
                 }
 
                 protected override int GetValueHashCode(MethodForInstantiatedType value)
                 {
-                    return value.GetHashCode();
+                    return LookupHashCode(value.GetTypicalMethodDefinition(), value.OwningType);
                 }
 
                 protected override bool CompareKeyToValue(MethodForInstantiatedTypeKey key, MethodForInstantiatedType value)
