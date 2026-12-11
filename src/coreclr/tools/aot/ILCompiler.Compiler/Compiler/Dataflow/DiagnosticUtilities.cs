@@ -1,6 +1,7 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Metadata;
 using Internal.TypeSystem;
@@ -95,7 +96,29 @@ namespace ILCompiler.Dataflow
         internal static bool IsInRequiresScope(this MethodDesc method, string requiresAttribute)
             => IsInRequiresScope(method, requiresAttribute, out _);
 
+        // Both are asked about the same methods many times over, and each answer decodes attributes on the
+        // method, its type and its property or event.
+        private delegate bool RequiresQuery(MethodDesc method, string requiresAttribute, out CustomAttributeValue<TypeDesc>? attribute);
+        private static readonly ConcurrentDictionary<(MethodDesc, string), CustomAttributeValue<TypeDesc>?> s_requiresScope = new();
+        private static readonly ConcurrentDictionary<(MethodDesc, string), CustomAttributeValue<TypeDesc>?> s_methodRequires = new();
+
+        private static bool Cached(ConcurrentDictionary<(MethodDesc, string), CustomAttributeValue<TypeDesc>?> cache, RequiresQuery query,
+            MethodDesc method, string requiresAttribute, out CustomAttributeValue<TypeDesc>? attribute)
+        {
+            if (!cache.TryGetValue((method, requiresAttribute), out attribute))
+            {
+                if (!query(method, requiresAttribute, out attribute))
+                    attribute = null;
+                cache.TryAdd((method, requiresAttribute), attribute);
+            }
+
+            return attribute.HasValue;
+        }
+
         internal static bool IsInRequiresScope(this MethodDesc method, string requiresAttribute, [NotNullWhen(returnValue: true)] out CustomAttributeValue<TypeDesc>? attribute)
+            => Cached(s_requiresScope, ComputeIsInRequiresScope, method, requiresAttribute, out attribute);
+
+        private static bool ComputeIsInRequiresScope(MethodDesc method, string requiresAttribute, out CustomAttributeValue<TypeDesc>? attribute)
         {
             if (TryGetRequiresAttribute(method, requiresAttribute, out attribute) && !method.IsStaticConstructor)
                 return true;
@@ -119,6 +142,9 @@ namespace ILCompiler.Dataflow
         }
 
         internal static bool DoesMethodRequire(this MethodDesc method, string requiresAttribute, [NotNullWhen(returnValue: true)] out CustomAttributeValue<TypeDesc>? attribute)
+            => Cached(s_methodRequires, ComputeDoesMethodRequire, method, requiresAttribute, out attribute);
+
+        private static bool ComputeDoesMethodRequire(MethodDesc method, string requiresAttribute, out CustomAttributeValue<TypeDesc>? attribute)
         {
             attribute = null;
             if (method.IsStaticConstructor)
