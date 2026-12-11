@@ -1,0 +1,34 @@
+<!-- Publishes the compiler as a NativeAOT executable from an ILCompiler build of this checkout.
+     build-ilc.ps1 copies it outside the repo first, away from the repo's own props, global.json and NuGet.config.
+     IlcSrc is src/coreclr/tools/aot, IlcBin the built managed compiler; pass the runtime identifier with -r. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>ilc</AssemblyName>
+    <RootNamespace>ILCompiler</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS8002;NU1701;IL2026;IL2057;IL2072;IL2075;IL3050;IL3000</NoWarn>
+    <PublishAot>true</PublishAot>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <TieredCompilation>false</TieredCompilation>
+    <EventSourceSupport>true</EventSourceSupport>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StackTraceLineNumberSupport>true</StackTraceLineNumberSupport>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(IlcSrc)/ILCompiler/*.cs" />
+    <Compile Include="$(IlcSrc)/../Common/CommandLineHelpers.cs" />
+    <Compile Include="$(IlcSrc)/../Common/InstructionSetHelpers.cs" />
+    <Compile Include="$(IlcSrc)/../Common/TypeSystem/IL/HelperExtensions.cs" />
+    <Reference Include="$(IlcBin)/ILCompiler.*.dll" />
+    <Reference Include="$(IlcBin)/System.CommandLine.dll" />
+    <Reference Include="$(IlcBin)/Microsoft.DiaSymReader.dll" />
+  </ItemGroup>
+</Project>
