@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 using ILCompiler.DependencyAnalysisFramework;
 using Internal.TypeSystem;
@@ -85,26 +86,11 @@ namespace ILCompiler.DependencyAnalysis
 
             TypeSystemContext context = _method.Context;
 
-            for (int i = firstNode; i < markedNodes.Count; i++)
+            List<TypeDesc> candidateTypes = CandidateTypes.Get(markedNodes, firstNode, out int firstCandidate);
+
+            for (int i = firstCandidate; i < candidateTypes.Count; i++)
             {
-                DependencyNodeCore<NodeFactory> entry = markedNodes[i];
-
-#if !READYTORUN
-                // This method is often called with a long list of ScannedMethodNode
-                // or MethodCodeNode nodes. We are not interested in those. In order
-                // to make the type check as cheap as possible we check for specific
-                // *sealed* types instead of doing `entry is EETypeNode` which has
-                // to walk the whole class hierarchy for the non matching nodes.
-                if (entry is not ConstructedEETypeNode typeNode)
-                    continue;
-#else
-                if (entry is not InheritedVirtualMethodsNode typeNode)
-                    continue;
-#endif
-
-                TypeDesc potentialOverrideType = typeNode.Type;
-                if (!potentialOverrideType.IsDefType || potentialOverrideType.IsInterface)
-                    continue;
+                TypeDesc potentialOverrideType = candidateTypes[i];
 
                 // If method is canonical, don't allow using it with non-canonical types - we can wait until
                 // we see the __Canon instantiation. If there isn't one, the canonical method wouldn't be useful anyway.
@@ -263,6 +249,54 @@ namespace ILCompiler.DependencyAnalysis
             }
 
             return dynamicDependencies;
+        }
+
+        /// <summary>
+        /// The marked nodes a GVM search can use, in marking order. The list a search is handed is mostly
+        /// generic method bodies, and every GVM node would otherwise step over all of them again.
+        /// </summary>
+        private sealed class CandidateTypes
+        {
+            private static readonly ConditionalWeakTable<List<DependencyNodeCore<NodeFactory>>, CandidateTypes> s_perList = new();
+
+            private readonly List<TypeDesc> _types = new List<TypeDesc>();
+            private readonly List<int> _markedIndices = new List<int>();
+            private int _scanned;
+
+            public static List<TypeDesc> Get(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, out int firstCandidate)
+            {
+                CandidateTypes candidates = s_perList.GetValue(markedNodes, _ => new CandidateTypes());
+                lock (candidates)
+                {
+                    candidates.CatchUp(markedNodes);
+
+                    int index = candidates._markedIndices.BinarySearch(firstNode);
+                    firstCandidate = index >= 0 ? index : ~index;
+                    return candidates._types;
+                }
+            }
+
+            private void CatchUp(List<DependencyNodeCore<NodeFactory>> markedNodes)
+            {
+                for (; _scanned < markedNodes.Count; _scanned++)
+                {
+                    // Checks for specific *sealed* types, which are cheaper than `is EETypeNode`.
+#if !READYTORUN
+                    if (markedNodes[_scanned] is not ConstructedEETypeNode typeNode)
+                        continue;
+#else
+                    if (markedNodes[_scanned] is not InheritedVirtualMethodsNode typeNode)
+                        continue;
+#endif
+
+                    TypeDesc type = typeNode.Type;
+                    if (!type.IsDefType || type.IsInterface)
+                        continue;
+
+                    _types.Add(type);
+                    _markedIndices.Add(_scanned);
+                }
+            }
         }
 
         private static DependencyNodeCore<NodeFactory> GetVirtualMethodImplNode(NodeFactory factory, MethodDesc method)
