@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 using ILCompiler.DependencyAnalysis;
 
@@ -50,7 +51,7 @@ namespace ILCompiler
                 if (!factory.GetSymbolAlternateName(body, out _).IsNull)
                     continue;
 
-                var key = new MethodInternKey(body, factory);
+                var key = new MethodInternKey(body, factory, previousSymbolRemapping);
                 if (methodHash.TryGetValue(key, out MethodInternKey found))
                 {
                     symbolRemapping.TryAdd(body, found.Method);
@@ -69,12 +70,31 @@ namespace ILCompiler
             public IMethodBodyNode Method { get; }
             public int HashCode { get; }
 
-            public MethodInternKey(IMethodBodyNode node, NodeFactory factory)
+            public MethodInternKey(IMethodBodyNode node, NodeFactory factory, Dictionary<ISymbolNode, ISymbolNode> previousSymbolRemapping)
             {
                 ObjectNode.ObjectData data = ((ObjectNode)node).GetData(factory, relocsOnly: false);
 
                 var hashCode = default(HashCode);
                 hashCode.AddBytes(data.Data);
+
+                // Bodies whose bytes match but whose relocations point elsewhere would otherwise share
+                // one hash, and every lookup would compare against all of them. A target is mixed in as
+                // the comparer sees it: read-only data by content (left out here), anything else as the
+                // body the previous pass folded it into.
+                foreach (Relocation reloc in data.Relocs)
+                {
+                    hashCode.Add((int)reloc.RelocType);
+                    hashCode.Add(reloc.Offset);
+
+                    if (reloc.Target is MethodReadOnlyDataNode)
+                        continue;
+
+                    ISymbolNode target = reloc.Target;
+                    if (previousSymbolRemapping != null && previousSymbolRemapping.TryGetValue(target, out ISymbolNode folded))
+                        target = folded;
+
+                    hashCode.Add(RuntimeHelpers.GetHashCode(target));
+                }
 
                 var nodeWithCodeInfo = (INodeWithCodeInfo)node;
 
