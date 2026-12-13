@@ -1,6 +1,6 @@
 # Primrose branch
 
-dotnet/runtime at the commit the `11.0.0-rc.3.26522.148` NativeAOT compiler package was built from, plus compiler build-time fixes. Each fix leaves the compiler's output byte-identical.
+dotnet/runtime at the commit the `11.0.1` NativeAOT compiler package was built from, plus compiler build-time fixes. Each fix leaves the compiler's output byte-identical.
 
 ## Building the Windows compiler
 
@@ -9,7 +9,7 @@ git clone --depth 1 -b primrose https://github.com/PrimroseGames/runtime C:\Prim
 C:\Primrose\_ilc\runtime\primrose\build-ilc.ps1
 ```
 
-This needs the `runtime.win-x64.Microsoft.DotNet.ILCompiler` package of the same version restored, and the Visual Studio C++ tools that a NativeAOT publish already needs. The script writes `C:\Primrose\_ilc\11.0.0-rc.3.26522.148-primrose\`. The engine's desktop player uses that folder when it exists, and the package's own compiler otherwise.
+This needs the `runtime.win-x64.Microsoft.DotNet.ILCompiler` package of the same version restored, and the Visual Studio C++ tools that a NativeAOT publish already needs. The script writes `C:\Primrose\_ilc\11.0.1-primrose\`. The engine's desktop player uses that folder when it exists, and the package's own compiler otherwise.
 
 ## Moving to a new compiler version
 

@@ -2,7 +2,7 @@
 # runtime.win-x64.Microsoft.DotNet.ILCompiler package, in <Root>\<Version>-primrose.
 # Version must be the package this branch was cut from: its JIT and JIT interface DLLs are copied in unchanged.
 param(
-    [string]$Version = '11.0.0-rc.3.26522.148',
+    [string]$Version = '11.0.1',
     [string]$Root = 'C:\Primrose\_ilc',
     [string[]]$PackageFolders = @('C:\Primrose\PrimroseEngine\.packages', "$env:USERPROFILE\.nuget\packages")
 )
