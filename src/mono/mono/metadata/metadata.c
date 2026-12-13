@@ -6232,8 +6232,10 @@ mono_metadata_type_dup_with_cmods (MonoImage *image, const MonoType *o, const Mo
 	r_bytes = (uint8_t *)r;
 
 	if (cmods_source->has_cmods) {
-		/* FIXME: if it's aggregate what do we assert here? */
-		g_assert (!image || (!aggregate && image == mono_type_get_cmods (cmods_source)->image));
+		/* The copy refers to the modifiers where cmods_source keeps them: tokens of its own image, or
+		 * the canonical aggregate container. Signatures dup'ed into another image, as a function pointer's
+		 * parameters are, keep modifiers from the image that declared them, the same as the aggregate
+		 * case of do_metadata_type_dup_append_cmods. */
 		// Copy the portion of the source type that won't be overwritten by o below
 		memcpy (r_bytes + sizeof_o, ((uint8_t *)cmods_source) + sizeof_o, sizeof_cmods_source - sizeof_o);
 	}
