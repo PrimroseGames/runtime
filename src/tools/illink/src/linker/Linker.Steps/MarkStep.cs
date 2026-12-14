@@ -1891,6 +1891,7 @@ namespace Mono.Linker.Steps
 
             var fieldOrigin = new MessageOrigin(field);
             MarkType(field.FieldType, new DependencyInfo(DependencyKind.FieldType, field), fieldOrigin);
+            MarkNewConstrainedArgumentConstructors(field.FieldType, fieldOrigin);
             MarkCustomAttributes(field, new DependencyInfo(DependencyKind.CustomAttribute, field), fieldOrigin);
             MarkMarshalSpec(field, new DependencyInfo(DependencyKind.FieldMarshalSpec, field), fieldOrigin);
             DoAdditionalFieldProcessing(field, fieldOrigin);
@@ -2834,6 +2835,27 @@ namespace Mono.Linker.Steps
             }
 
             return null;
+        }
+
+        // Mono checks the constraints of a field's type when it loads the field, so a new() constraint there keeps
+        // the argument's parameterless constructor, as an instantiation in a method body does. Without it a field
+        // whose instantiation is never constructed makes its declaring type fail to load.
+        void MarkNewConstrainedArgumentConstructors(TypeReference type, MessageOrigin origin)
+        {
+            while (type is TypeSpecification specification && type is not GenericInstanceType)
+                type = specification.ElementType;
+
+            if (type is not GenericInstanceType instance || Context.TryResolve(instance) is not TypeDefinition definition)
+                return;
+
+            var arguments = instance.GenericArguments;
+            var parameters = definition.GenericParameters;
+            for (int i = 0; i < arguments.Count && i < parameters.Count; i++)
+            {
+                if (parameters[i].HasDefaultConstructorConstraint && Context.TryResolve(arguments[i]) is TypeDefinition argument && !argument.IsValueType)
+                    MarkDefaultConstructor(argument, new DependencyInfo(DependencyKind.DefaultCtorForNewConstrainedGenericArgument, instance), origin);
+                MarkNewConstrainedArgumentConstructors(arguments[i], origin);
+            }
         }
 
         protected bool MarkDefaultConstructor(TypeDefinition type, in DependencyInfo reason, MessageOrigin origin)
