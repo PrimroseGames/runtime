@@ -5,7 +5,7 @@ import WasmEnableThreads from "consts:wasmEnableThreads";
 import BuildConfiguration from "consts:configuration";
 
 import { } from "../globals";
-import { MonoWorkerToMainMessage, monoThreadInfo, update_thread_info, worker_empty_prefix } from "./shared";
+import { MonoWorkerToMainMessage, monoThreadInfo, toThreadPtr, update_thread_info, worker_empty_prefix } from "./shared";
 import { Module, ENVIRONMENT_IS_WORKER, createPromiseController, loaderHelpers, mono_assert, runtimeHelpers } from "../globals";
 import { PThreadLibrary, MainToWorkerMessageType, MonoThreadMessage, PThreadInfo, PThreadPtr, PThreadPtrNull, PThreadWorker, PromiseController, Thread, WorkerToMainMessageType, monoMessageSymbol } from "../types/internal";
 import { mono_log_info, mono_log_debug, mono_log_warn } from "../logging";
@@ -24,6 +24,7 @@ class ThreadImpl implements Thread {
 export function waitForThread (pthreadPtr: PThreadPtr): Promise<Thread> {
     if (!WasmEnableThreads) return null as any;
     mono_assert(!ENVIRONMENT_IS_WORKER, "waitForThread should only be called from the UI thread");
+    pthreadPtr = toThreadPtr(pthreadPtr);
     const worker = getWorker(pthreadPtr);
     if (worker?.thread) {
         return Promise.resolve(worker?.thread);
@@ -40,6 +41,7 @@ export function waitForThread (pthreadPtr: PThreadPtr): Promise<Thread> {
 
 export function resolveThreadPromises (pthreadPtr: PThreadPtr, thread?: Thread): void {
     if (!WasmEnableThreads) return;
+    pthreadPtr = toThreadPtr(pthreadPtr);
     const arr = threadPromises.get(pthreadPtr);
     if (arr !== undefined) {
         arr.forEach((controller) => {
@@ -59,7 +61,7 @@ function monoWorkerMessageHandler (worker: PThreadWorker, wasmModule: WebAssembl
     let pthreadId: PThreadPtr;
     // this is emscripten message
     if (ev.data.cmd === "killThread") {
-        pthreadId = ev.data["thread"];
+        pthreadId = toThreadPtr(ev.data["thread"]);
         mono_assert(pthreadId == worker.info.pthreadId, "expected pthreadId to match");
         worker.info.isRunning = false;
         worker.info.pthreadId = PThreadPtrNull;
@@ -145,7 +147,7 @@ export async function mono_wasm_init_threads () {
     if (!WasmEnableThreads) return;
 
     // setup the UI thread
-    runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = tcwraps.pthread_self();
+    runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = toThreadPtr(tcwraps.pthread_self());
     monoThreadInfo.threadName = "UI Thread";
     monoThreadInfo.isUI = true;
     monoThreadInfo.isRunning = true;
@@ -325,7 +327,7 @@ function allocateUnusedWorker (): PThreadWorker {
 }
 
 export function getWorker (pthreadPtr: PThreadPtr): PThreadWorker | undefined {
-    return getModulePThread().pthreads[pthreadPtr as any];
+    return getModulePThread().pthreads[toThreadPtr(pthreadPtr) as any];
 }
 
 export function getUnusedWorkerPool (): PThreadWorker[] {

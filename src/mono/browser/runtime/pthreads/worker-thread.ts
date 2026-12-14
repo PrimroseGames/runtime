@@ -6,7 +6,7 @@
 import WasmEnableThreads from "consts:wasmEnableThreads";
 
 import { ENVIRONMENT_IS_PTHREAD, Module, loaderHelpers, mono_assert, runtimeHelpers } from "../globals";
-import { PThreadSelf, monoThreadInfo, postMessageToMain, update_thread_info } from "./shared";
+import { PThreadSelf, monoThreadInfo, postMessageToMain, toThreadPtr, update_thread_info } from "./shared";
 import { PThreadLibrary, MonoThreadMessage, PThreadInfo, PThreadPtr, WorkerToMainMessageType } from "../types/internal";
 import {
     makeWorkerThreadEvent,
@@ -71,7 +71,7 @@ function monoDedicatedChannelMessageFromMainToWorker (event: MessageEvent<string
 }
 
 export function on_emscripten_thread_init (pthread_ptr: PThreadPtr) {
-    runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = pthread_ptr;
+    runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = toThreadPtr(pthread_ptr);
     forceThreadMemoryViewRefresh();
 }
 
@@ -82,7 +82,7 @@ export function mono_wasm_pthread_on_pthread_created (): void {
     if (!WasmEnableThreads) return;
     try {
         forceThreadMemoryViewRefresh();
-        monoThreadInfo.pthreadId = tcwraps.pthread_self();
+        monoThreadInfo.pthreadId = toThreadPtr(tcwraps.pthread_self());
 
         monoThreadInfo.reuseCount++;
         monoThreadInfo.updateCount++;
@@ -123,7 +123,7 @@ export function mono_wasm_pthread_on_pthread_created (): void {
 export function mono_wasm_pthread_on_pthread_registered (pthread_id: PThreadPtr): void {
     if (!WasmEnableThreads) return;
     try {
-        mono_assert(monoThreadInfo !== null && monoThreadInfo.pthreadId == pthread_id, "expected monoThreadInfo to be set already when registering");
+        mono_assert(monoThreadInfo !== null && monoThreadInfo.pthreadId == toThreadPtr(pthread_id), "expected monoThreadInfo to be set already when registering");
         monoThreadInfo.isRegistered = true;
         update_thread_info();
         postMessageToMain({
@@ -142,7 +142,7 @@ export function mono_wasm_pthread_on_pthread_registered (pthread_id: PThreadPtr)
 export function mono_wasm_pthread_on_pthread_attached (pthread_id: PThreadPtr, thread_name: CharPtr, background_thread: number, threadpool_thread: number, external_eventloop: number, debugger_thread: number): void {
     if (!WasmEnableThreads) return;
     try {
-        mono_assert(monoThreadInfo !== null && monoThreadInfo.pthreadId == pthread_id, "expected monoThreadInfo to be set already when attaching");
+        mono_assert(monoThreadInfo !== null && monoThreadInfo.pthreadId == toThreadPtr(pthread_id), "expected monoThreadInfo to be set already when attaching");
 
         const name = monoThreadInfo.threadName = utf8ToString(thread_name);
         monoThreadInfo.isAttached = true;
@@ -184,7 +184,7 @@ export function mono_wasm_pthread_set_name (name: CharPtr): void {
 export function mono_wasm_pthread_on_pthread_unregistered (pthread_id: PThreadPtr): void {
     if (!WasmEnableThreads) return;
     try {
-        mono_assert(pthread_id === monoThreadInfo.pthreadId, "expected pthread_id to match when un-registering");
+        mono_assert(toThreadPtr(pthread_id) === monoThreadInfo.pthreadId, "expected pthread_id to match when un-registering");
         postRunWorker();
         monoThreadInfo.isAttached = false;
         monoThreadInfo.isRegistered = false;

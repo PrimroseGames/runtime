@@ -91,7 +91,13 @@ export function mono_wasm_schedule_synchronization_context (): void {
 
 export function mono_wasm_main_thread_ptr (): PThreadPtr {
     if (!WasmEnableThreads) return PThreadPtrNull;
-    return (<any>Module)["_emscripten_main_runtime_thread_id"]();
+    return toThreadPtr((<any>Module)["_emscripten_main_runtime_thread_id"]());
+}
+
+// A pointer comes from wasm as a signed 32-bit number, negative above 2 GB. Thread pointers are compared and
+// used as map keys, so each one is made unsigned where it comes in.
+export function toThreadPtr (ptr: PThreadPtr | number): PThreadPtr {
+    return ((<any>ptr) >>> 0) as any;
 }
 
 export function postMessageToMain (message: MonoWorkerToMainMessage, transfer?: Transferable[]) {

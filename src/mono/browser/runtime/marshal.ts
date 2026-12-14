@@ -100,7 +100,7 @@ export function get_sync_done_semaphore_ptr (args: JSMarshalerArguments): VoidPt
 export function get_caller_native_tid (args: JSMarshalerArguments): PThreadPtr {
     if (!WasmEnableThreads) return PThreadPtrNull;
     mono_assert(args, "Null args");
-    return getI32(<any>args + JSMarshalerArgumentOffsets.CallerNativeTID) as any;
+    return getU32(<any>args + JSMarshalerArgumentOffsets.CallerNativeTID) as any;
 }
 
 export function set_receiver_should_free (args: JSMarshalerArguments): void {

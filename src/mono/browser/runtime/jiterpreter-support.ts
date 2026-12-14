@@ -509,9 +509,10 @@ export class WasmBuilder {
             // memtype (limits = 0x03 n:u32 m:u32    => {min n, max m, shared})
             this.appendU8(0x02);
             this.appendU8(0x03);
-            // HACK: emcc seems to generate this min/max by default
+            // The imported heap's maximum may not exceed this one, so it declares all 4 GB a 32-bit heap can
+            // reach and takes a heap of any ceiling.
             this.appendULeb(256);
-            this.appendULeb(32768);
+            this.appendULeb(65536);
         } else {
             // memtype (limits = { min=0x01, max=infinity })
             this.appendU8(0x02);

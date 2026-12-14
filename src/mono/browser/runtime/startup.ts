@@ -25,7 +25,7 @@ import { mono_log_debug, mono_log_error, mono_log_info, mono_log_warn } from "./
 // threads
 import { populateEmscriptenPool, mono_wasm_init_threads } from "./pthreads";
 import { currentWorkerThreadEvents, dotnetPthreadCreated, initWorkerThreadEvents, monoThreadInfo } from "./pthreads";
-import { update_thread_info } from "./pthreads";
+import { toThreadPtr, update_thread_info } from "./pthreads";
 import { jiterpreter_allocate_tables } from "./jiterpreter-support";
 import { localHeapViewU8, malloc, setU32, fixupPointer } from "./memory";
 import { assertNoProxies } from "./gc-handles";
@@ -243,11 +243,11 @@ async function onRuntimeInitializedAsync (userOnRuntimeInitialized: (module:Emsc
             runtimeHelpers.monoThreadInfo = monoThreadInfo;
             runtimeHelpers.isManagedRunningOnCurrentThread = false;
             update_thread_info();
-            runtimeHelpers.managedThreadTID = tcwraps.mono_wasm_create_deputy_thread();
+            runtimeHelpers.managedThreadTID = toThreadPtr(tcwraps.mono_wasm_create_deputy_thread());
 
             // await mono started on deputy thread
             await runtimeHelpers.afterMonoStarted.promise;
-            runtimeHelpers.ioThreadTID = tcwraps.mono_wasm_create_io_thread();
+            runtimeHelpers.ioThreadTID = toThreadPtr(tcwraps.mono_wasm_create_io_thread());
 
             // TODO make UI thread not managed/attached https://github.com/dotnet/runtime/issues/100411
             tcwraps.mono_wasm_register_ui_thread();
@@ -472,7 +472,7 @@ export async function start_runtime () {
             monoThreadInfo.isAttached = true;
             monoThreadInfo.isRunning = true;
             monoThreadInfo.isRegistered = true;
-            runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = runtimeHelpers.managedThreadTID = tcwraps.pthread_self();
+            runtimeHelpers.currentThreadTID = monoThreadInfo.pthreadId = runtimeHelpers.managedThreadTID = toThreadPtr(tcwraps.pthread_self());
             update_thread_info();
             runtimeHelpers.isManagedRunningOnCurrentThread = true;
         }
