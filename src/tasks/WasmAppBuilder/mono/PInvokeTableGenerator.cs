@@ -357,14 +357,26 @@ internal sealed class PInvokeTableGenerator
             }
             keys.Add(cb.Key);
 
+            // The interp entry takes a pointer to each argument's value and to the result's storage. A struct the C
+            // ABI passes indirectly arrives as that pointer already, and one it returns indirectly is written
+            // through the pointer the caller passes as the hidden first argument.
+            bool sret = !cb.IsVoid && IsPassedIndirectly(cb.ReturnType);
+            string cReturnType = sret ? "void" : MapType(cb.ReturnType);
+            string cParameters = (sret ? (cb.Parameters.Length > 0 ? "void * sret, " : "void * sret") : "")
+                + cb.Parameters.Join(", ", (info, i) => $"{MapType(info.ParameterType)} arg{i}");
+            string resultLocal = !cb.IsVoid && !sret ? $"{w.NewLine}    {MapType(cb.ReturnType)} result;" : "";
+            string resultReturn = !cb.IsVoid && !sret ? $"{w.NewLine}    return result;" : "";
+            string resultPointer = sret ? "sret" : "&result";
+            string ArgPointer(int i) => IsPassedIndirectly(cb.Parameters[i].ParameterType) ? $"arg{i}" : $"&arg{i}";
+
             // The signature of the interp entry function
             // This is a gsharedvt_in signature
             var entryArgs = new List<string>();
             if (!cb.IsVoid)
             {
-                entryArgs.Add("(int*)&result");
+                entryArgs.Add($"(int*){resultPointer}");
             }
-            entryArgs.AddRange(cb.Parameters.Select((_, i) => $"(int*)&arg{i}"));
+            entryArgs.AddRange(cb.Parameters.Select((_, i) => $"(int*){ArgPointer(i)}"));
             entryArgs.Add($"(int*)wasm_native_to_interp_ftndescs [{cb_index}].arg");
 
             // Methods with at most MAX_INTERP_ENTRY_ARGS (8) arguments use a specialized
@@ -381,16 +393,16 @@ internal sealed class PInvokeTableGenerator
             const int MaxInterpEntryArgs = 8;
             if (cb.Parameters.Length > MaxInterpEntryArgs)
             {
-                string argArray = string.Join(", ", cb.Parameters.Select((_, i) => $"(void*)&arg{i}"));
-                string resArg = cb.IsVoid ? "(void*)0" : "(void*)&result";
+                string argArray = string.Join(", ", cb.Parameters.Select((_, i) => $"(void*){ArgPointer(i)}"));
+                string resArg = cb.IsVoid ? "(void*)0" : $"(void*){resultPointer}";
                 w.Write(
                     $$"""
 
                     {{(cb.IsExport ?
                     $"__attribute__((export_name(\"{EscapeLiteral(cb.EntryPoint!)}\"))){w.NewLine}" : "")}}{{
-                    MapType(cb.ReturnType)}}
-                    {{cb.EntrySymbol}} ({{cb.Parameters.Join(", ", (info, i) => $"{MapType(info.ParameterType)} arg{i}")}}) {{{
-                        (!cb.IsVoid ? $"{w.NewLine}    {MapType(cb.ReturnType)} result;" : "")}}
+                    cReturnType}}
+                    {{cb.EntrySymbol}} ({{cParameters}}) {{{
+                        resultLocal}}
                         void *wasm_interp_args{{cb_index}} [{{cb.Parameters.Length}}] = { {{argArray}} };
 
                         if (!wasm_native_to_interp_ftndescs [{{cb_index}}].func) {{{
@@ -400,7 +412,7 @@ internal sealed class PInvokeTableGenerator
 
                         typedef void (*InterpEntryGeneral_T{{cb_index}}) (void*, void*, void**, void*);
                         ((InterpEntryGeneral_T{{cb_index}})wasm_native_to_interp_ftndescs [{{cb_index}}].func) ((void*)0, {{resArg}}, wasm_interp_args{{cb_index}}, wasm_native_to_interp_ftndescs [{{cb_index}}].arg);{{
-                        (!cb.IsVoid ?  $"{w.NewLine}    return result;" : "")}}
+                        resultReturn}}
                     }
 
                     """);
@@ -413,10 +425,10 @@ internal sealed class PInvokeTableGenerator
 
                 {{(cb.IsExport ?
                 $"__attribute__((export_name(\"{EscapeLiteral(cb.EntryPoint!)}\"))){w.NewLine}" : "")}}{{
-                MapType(cb.ReturnType)}}
-                {{cb.EntrySymbol}} ({{cb.Parameters.Join(", ", (info, i) => $"{MapType(info.ParameterType)} arg{i}")}}) {
+                cReturnType}}
+                {{cb.EntrySymbol}} ({{cParameters}}) {
                     typedef void (*InterpEntry_T{{cb_index}}) ({{entryArgs.Join(", ", _ => "int*")}});{{
-                    (!cb.IsVoid ? $"{w.NewLine}    {MapType(cb.ReturnType)} result;" : "")}}
+                    resultLocal}}
 
                     if (!(InterpEntry_T{{cb_index}})wasm_native_to_interp_ftndescs [{{cb_index}}].func) {{{
                         (cb.IsExport && _isLibraryMode ? $"initialize_runtime();{w.NewLine}" : "")}}
@@ -424,7 +436,7 @@ internal sealed class PInvokeTableGenerator
                     }
 
                     ((InterpEntry_T{{cb_index}})wasm_native_to_interp_ftndescs [{{cb_index}}].func) ({{entryArgs.Join(", ")}});{{
-                    (!cb.IsVoid ?  $"{w.NewLine}    return result;" : "")}}
+                    resultReturn}}
                 }
 
                 """);
@@ -456,6 +468,18 @@ internal sealed class PInvokeTableGenerator
     }
 
     private static readonly Dictionary<Type, bool> _blittableCache = new();
+
+    // A struct the wasm C ABI passes as a pointer to a copy, and returns through a pointer the caller passes first:
+    // any struct that is not, recursively, a single scalar. Its C type is the "void *" MapType gives it.
+    private static bool IsPassedIndirectly(Type t)
+    {
+        if (!t.IsValueType || t.IsPrimitive || t.IsPointer || t.IsEnum || IsFunctionPointer(t))
+            return false;
+        if (t.Name is "Void" or nameof(IntPtr) or nameof(UIntPtr))
+            return false;
+        var fields = t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        return fields.Length != 1 || IsPassedIndirectly(fields[0].FieldType);
+    }
 
     public static bool IsFunctionPointer(Type type)
     {
