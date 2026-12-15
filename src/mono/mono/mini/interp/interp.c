@@ -1498,11 +1498,15 @@ retry:
 		}
 	}
 
+#ifndef HOST_WASM
+	/* The register-passing trampolines take this many. Wasm's read margs by index, and build_args_from_sig
+	 * allocates past its fixed buffers, so a wasm call takes any number. */
 	if (ilen > INTERP_ICALL_TRAMP_IARGS)
 		g_error ("build_args_from_sig: TODO, allocate gregs: %d\n", ilen);
 
 	if (flen > INTERP_ICALL_TRAMP_FARGS)
 		g_error ("build_args_from_sig: TODO, allocate fregs: %d\n", flen);
+#endif
 
 	info->ilen = ilen;
 	info->flen = flen;
