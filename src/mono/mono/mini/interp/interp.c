@@ -7790,18 +7790,18 @@ MINT_IN_CASE(MINT_BRTRUE_I8_SP) ZEROP_SP(gint64, !=); MINT_IN_BREAK;
 
 		MINT_IN_CASE(MINT_TIER_ENTER_METHOD) {
 			frame->imethod->entry_count++;
-			if (frame->imethod->entry_count > INTERP_TIER_ENTRY_LIMIT && !clause_args)
-				ip = mono_interp_tier_up_frame_enter (frame, context);
-			else
-				ip++;
+			const guint16 *optimized_ip = NULL;
+			if (frame->imethod->entry_count > INTERP_TIER_ENTRY_LIMIT && !clause_args && !frame->imethod->tier_up_failed)
+				optimized_ip = mono_interp_tier_up_frame_enter (frame, context);
+			ip = optimized_ip ? optimized_ip : ip + 1;
 			MINT_IN_BREAK;
 		}
 		MINT_IN_CASE(MINT_TIER_PATCHPOINT) {
 			frame->imethod->entry_count++;
-			if (frame->imethod->entry_count > INTERP_TIER_ENTRY_LIMIT && !clause_args)
-				ip = mono_interp_tier_up_frame_patchpoint (frame, context, ip [1]);
-			else
-				ip += 2;
+			const guint16 *optimized_ip = NULL;
+			if (frame->imethod->entry_count > INTERP_TIER_ENTRY_LIMIT && !clause_args && !frame->imethod->tier_up_failed)
+				optimized_ip = mono_interp_tier_up_frame_patchpoint (frame, context, ip [1]);
+			ip = optimized_ip ? optimized_ip : ip + 2;
 			MINT_IN_BREAK;
 		}
 

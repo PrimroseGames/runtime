@@ -40,8 +40,25 @@ get_tier_up_imethod (InterpMethod *imethod)
 
 	jit_mm_lock (jit_mm);
 	InterpMethod *old_imethod = mono_internal_hash_table_lookup (&jit_mm->interp_code_hash, method);
-	if (old_imethod->optimized) {
+	if (old_imethod->optimized)
 		new_imethod = old_imethod; /* leak the newly allocated InterpMethod to the mempool */
+	jit_mm_unlock (jit_mm);
+
+	return new_imethod;
+}
+
+// Makes the compiled optimized method the one later lookups of the method find. Returns the one they find,
+// which is another thread's if it published first.
+static InterpMethod*
+publish_tier_up_imethod (InterpMethod *new_imethod)
+{
+	MonoMethod *method = new_imethod->method;
+	MonoJitMemoryManager *jit_mm = jit_mm_for_method (method);
+
+	jit_mm_lock (jit_mm);
+	InterpMethod *old_imethod = mono_internal_hash_table_lookup (&jit_mm->interp_code_hash, method);
+	if (old_imethod->optimized) {
+		new_imethod = old_imethod; /* leak ours to the mempool */
 	} else {
 		mono_internal_hash_table_remove (&jit_mm->interp_code_hash, method);
 		mono_internal_hash_table_insert (&jit_mm->interp_code_hash, method, new_imethod);
@@ -76,14 +93,24 @@ tier_up_method (InterpMethod *imethod, ThreadContext *context)
 {
 	g_assert (enable_tiering);
 	ERROR_DECL(error);
-	// This enables future code to obtain a reference to the optimized imethod
 	InterpMethod *new_imethod = get_tier_up_imethod (imethod);
 
 	// In theory we can race with other threads compiling the same imethod, but this is not a problem
-	if (!new_imethod->transformed)
+	if (!new_imethod->transformed) {
 		mono_interp_transform_method (new_imethod, context, error);
-	// Unoptimized method compiled fine, optimized method should also compile without error
-	mono_error_assert_ok (error);
+		if (!is_ok (error)) {
+			// The optimized method can need more local space than the interpreter addresses where the
+			// unoptimized one fitted. The unoptimized method keeps running.
+			char *name = mono_method_get_full_name (imethod->method);
+			g_warning ("Not tiering up %s: %s", name, mono_error_get_message (error));
+			g_free (name);
+			mono_error_cleanup (error);
+			imethod->tier_up_failed = TRUE;
+			return NULL;
+		}
+		// This enables future code to obtain a reference to the optimized imethod
+		new_imethod = publish_tier_up_imethod (new_imethod);
+	}
 
 	mono_os_mutex_lock (&tiering_mutex);
 
@@ -223,6 +250,8 @@ mono_interp_tier_up_frame_enter (InterpFrame *frame, ThreadContext *context)
 		optimized_method = frame->imethod->optimized_imethod;
 	else
 		optimized_method = tier_up_method (frame->imethod, context);
+	if (!optimized_method)
+		return NULL;
 	context->stack_pointer = (guchar*)frame->stack + optimized_method->alloca_size;
 	frame->imethod = optimized_method;
 	return optimized_method->code;
@@ -249,6 +278,8 @@ mono_interp_tier_up_frame_patchpoint (InterpFrame *frame, ThreadContext *context
 		optimized_method = unoptimized_method->optimized_imethod;
 	else
 		optimized_method = tier_up_method (unoptimized_method, context);
+	if (!optimized_method)
+		return NULL;
 	for (int i = 0; i < unoptimized_method->num_clauses; i++) {
 		MonoExceptionClause *clause = &unoptimized_method->clauses [i];
 		if (clause->flags != MONO_EXCEPTION_CLAUSE_FINALLY)

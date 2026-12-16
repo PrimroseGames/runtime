@@ -184,6 +184,8 @@ struct InterpMethod {
 	// If set, this method is MulticastDelegate.Invoke
 	unsigned int is_invoke : 1;
 	unsigned int is_verbose : 1;
+	// If set, the optimized form of this unoptimized method failed to compile, and it is not tiered up.
+	unsigned int tier_up_failed : 1;
 #if HOST_BROWSER
 	unsigned int contains_traces : 1;
 	MonoBitSet *address_taken_bits;

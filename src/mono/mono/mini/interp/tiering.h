@@ -20,6 +20,7 @@ mono_interp_clear_data_items_patch_sites (gpointer *data_items, int n_data_items
 void
 mono_interp_register_imethod_patch_site (gpointer *imethod_ptr);
 
+// The tier-up calls return where to continue in the optimized method, or NULL to stay in the unoptimized one.
 const guint16*
 mono_interp_tier_up_frame_enter (InterpFrame *frame, ThreadContext *context);
 
