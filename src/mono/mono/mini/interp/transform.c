@@ -1866,6 +1866,48 @@ interp_emit_metadata_update_ldflda (TransformData *td, MonoClassField *field, Mo
 	td->last_ins->data [1] = get_data_item_index (td, GUINT_TO_POINTER (field_token));
 }
 
+/*
+ * The field opcodes carry the field's offset in one 16-bit data slot. A field further into its object than that
+ * takes its address as the object, null-checked, plus the offset as a constant.
+ */
+static gboolean
+interp_field_offset_is_large (int offset)
+{
+	return offset > G_MAXUINT16;
+}
+
+static void
+interp_emit_ldflda_large (TransformData *td, int offset)
+{
+	if (td->sp [-1].type == STACK_TYPE_O || td->sp [-1].type == STACK_TYPE_I) {
+		td->sp--;
+		interp_add_ins (td, MINT_CKNULL);
+		interp_ins_set_sreg (td->last_ins, td->sp [0].var);
+		set_simple_type_and_var (td, td->sp, td->sp [0].type);
+		interp_ins_set_dreg (td->last_ins, td->sp [0].var);
+		td->sp++;
+	} else {
+		g_assert (td->sp [-1].type == STACK_TYPE_MP);
+	}
+#if SIZEOF_VOID_P == 8
+	gint64 offset64 = offset;
+	interp_add_ins (td, MINT_LDC_I8);
+	WRITE64_INS (td->last_ins, 0, &offset64);
+	push_simple_type (td, STACK_TYPE_I8);
+#else
+	interp_add_ins (td, MINT_LDC_I4);
+	WRITE32_INS (td->last_ins, 0, &offset);
+	push_simple_type (td, STACK_TYPE_I4);
+#endif
+	interp_ins_set_dreg (td->last_ins, td->sp [-1].var);
+
+	interp_add_ins (td, MINT_ADD_P);
+	td->sp -= 2;
+	interp_ins_set_sregs2 (td->last_ins, td->sp [0].var, td->sp [1].var);
+	push_simple_type (td, STACK_TYPE_MP);
+	interp_ins_set_dreg (td->last_ins, td->sp [-1].var);
+}
+
 static guint16
 get_type_comparison_op (TransformData *td, gboolean equality)
 {
@@ -7236,8 +7278,13 @@ retry_emit:
 						td->ip += 5;
 						break;
 					}
-					td->sp--;
 					int foffset = m_class_is_valuetype (klass) ? m_field_get_offset (field) - MONO_ABI_SIZEOF (MonoObject) : m_field_get_offset (field);
+					if (G_UNLIKELY (interp_field_offset_is_large (foffset))) {
+						interp_emit_ldflda_large (td, foffset);
+						td->ip += 5;
+						break;
+					}
+					td->sp--;
 					if (td->sp->type == STACK_TYPE_O || td->sp->type == STACK_TYPE_I) {
 						interp_add_ins (td, MINT_LDFLDA);
 						td->last_ins->data [0] = GINT_TO_UINT16 (foffset);
@@ -7281,6 +7328,8 @@ retry_emit:
 				} else if (td->sp [-1].type == STACK_TYPE_VT) {
 					/* metadata-update: can't add fields to structs */
 					g_assert (!m_field_is_from_update (field));
+					/* A value on the stack is under 64 KB, so its fields' offsets fit. */
+					g_assert (!interp_field_offset_is_large (m_field_get_offset (field) - MONO_ABI_SIZEOF (MonoObject)));
 					int size = 0;
 					/* First we pop the vt object from the stack. Then we push the field */
 #ifdef NO_UNALIGNED_ACCESS
@@ -7311,6 +7360,14 @@ retry_emit:
 						interp_emit_metadata_update_ldflda (td, field, error);
 						goto_if_nok (error, exit);
 						interp_emit_ldobj (td, field_class);
+						td->ip += 5;
+						BARRIER_IF_VOLATILE (td, MONO_MEMORY_BARRIER_ACQ);
+						break;
+					}
+					int load_offset = m_class_is_valuetype (klass) ? m_field_get_offset (field) - MONO_ABI_SIZEOF (MonoObject) : m_field_get_offset (field);
+					if (G_UNLIKELY (interp_field_offset_is_large (load_offset))) {
+						interp_emit_ldflda_large (td, load_offset);
+						interp_emit_ldobj (td, field_klass);
 						td->ip += 5;
 						BARRIER_IF_VOLATILE (td, MONO_MEMORY_BARRIER_ACQ);
 						break;
@@ -7377,6 +7434,16 @@ retry_emit:
 						goto_if_nok (error, exit);
 						load_local (td, local);
 						interp_emit_stobj (td, field_class, FALSE);
+						td->ip += 5;
+						break;
+					}
+					int store_offset = m_class_is_valuetype (klass) ? m_field_get_offset (field) - MONO_ABI_SIZEOF (MonoObject) : m_field_get_offset (field);
+					if (G_UNLIKELY (interp_field_offset_is_large (store_offset))) {
+						int local = interp_create_var (td, m_class_get_byval_arg (field_klass));
+						store_local (td, local);
+						interp_emit_ldflda_large (td, store_offset);
+						load_local (td, local);
+						interp_emit_stobj (td, field_klass, FALSE);
 						td->ip += 5;
 						break;
 					}
