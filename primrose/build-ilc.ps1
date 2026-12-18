@@ -21,8 +21,20 @@ $bin = Join-Path $repo 'artifacts\bin\coreclr\windows.x64.Release'
 New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item (Join-Path $shipped '*.dll') $bin
 
-& (Join-Path $repo 'dotnet.cmd') build (Join-Path $repo 'src\coreclr\tools\aot\ILCompiler\ILCompiler.csproj') -c Release -v:m
-if ($LASTEXITCODE -ne 0) { throw 'Managed ILCompiler build failed.' }
+# Run from the repo, so its global.json picks the SDK and not one above the caller's folder.
+Push-Location $repo
+try {
+    # An installed SDK that satisfies the repo's global.json builds it; dotnet.cmd downloads one otherwise.
+    $dotnet = Join-Path $repo 'dotnet.cmd'
+    if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+        dotnet --version *> $null
+        if ($LASTEXITCODE -eq 0) { $dotnet = 'dotnet' }
+    }
+    & $dotnet build (Join-Path $repo 'src\coreclr\tools\aot\ILCompiler\ILCompiler.csproj') -c Release -v:m
+    if ($LASTEXITCODE -ne 0) { throw 'Managed ILCompiler build failed.' }
+} finally {
+    Pop-Location
+}
 
 $wrap = Join-Path $Root 'wrap'
 Remove-Item -Recurse -Force $wrap -ErrorAction SilentlyContinue
