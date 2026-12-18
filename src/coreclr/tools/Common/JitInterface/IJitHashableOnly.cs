@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Internal.TypeSystem;
 
 namespace Internal.JitInterface
@@ -14,7 +15,9 @@ namespace Internal.JitInterface
         {
             if (obj is IJitHashableOnly jitHashable)
                 return jitHashable.GetJitVisibleHashCode();
-            return obj.GetHashCode();
+            // Equals is by reference, so the hash is too: a method signature's own hash is recomputed on
+            // every call and is shared by every signature of the same shape.
+            return RuntimeHelpers.GetHashCode(obj);
         }
     }
 
