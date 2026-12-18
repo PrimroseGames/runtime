@@ -18,10 +18,16 @@ namespace ILCompiler.Logging
 #endif
         IEquatable<MessageOrigin>
     {
-        public string? FileName { get; }
+        // An origin inside a method body finds its file and line in the debug info only when asked for
+        // them: most origins are never reported, and the search decodes all the method's sequence points.
+        private readonly MethodIL? _methodBody;
+        private readonly string? _fileName;
+        private readonly int? _sourceLine;
+
+        public string? FileName => _methodBody != null ? FindSequencePoint()?.Document : _fileName;
         public TypeSystemEntity? MemberDefinition { get; }
 
-        public int? SourceLine { get; }
+        public int? SourceLine => _methodBody != null ? FindSequencePoint()?.LineNumber : _sourceLine;
         public int? SourceColumn { get; }
         public int? ILOffset { get; }
 
@@ -29,8 +35,8 @@ namespace ILCompiler.Logging
 
         public MessageOrigin(string fileName, int? sourceLine = null, int? sourceColumn = null)
         {
-            FileName = fileName;
-            SourceLine = sourceLine;
+            _fileName = fileName;
+            _sourceLine = sourceLine;
             SourceColumn = sourceColumn;
             MemberDefinition = null;
             ILOffset = null;
@@ -38,9 +44,9 @@ namespace ILCompiler.Logging
 
         public MessageOrigin(TypeSystemEntity memberDefinition, string? fileName = null, int? sourceLine = 0, int? sourceColumn = 0)
         {
-            FileName = fileName;
+            _fileName = fileName;
             MemberDefinition = memberDefinition;
-            SourceLine = sourceLine;
+            _sourceLine = sourceLine;
             SourceColumn = sourceColumn;
             ILOffset = null;
         }
@@ -49,8 +55,8 @@ namespace ILCompiler.Logging
         // to a an assembly (we group based on assembly).
         public MessageOrigin(string fileName, int sourceLine, int sourceColumn, ModuleDesc? assembly)
         {
-            FileName = fileName;
-            SourceLine = sourceLine;
+            _fileName = fileName;
+            _sourceLine = sourceLine;
             SourceColumn = sourceColumn;
             MemberDefinition = assembly;
             ILOffset = null;
@@ -58,8 +64,17 @@ namespace ILCompiler.Logging
 
         public MessageOrigin(MethodIL methodBody, int ilOffset)
         {
+            _methodBody = methodBody;
+            MemberDefinition = methodBody.OwningMethod;
+            SourceColumn = null;
+            ILOffset = ilOffset;
+        }
+
+        private ILSequencePoint? FindSequencePoint()
+        {
+            int ilOffset = ILOffset!.Value;
             ILSequencePoint? correspondingSequencePoint = null;
-            IEnumerable<ILSequencePoint>? sequencePoints = methodBody.GetDebugInfo()?.GetSequencePoints();
+            IEnumerable<ILSequencePoint>? sequencePoints = _methodBody!.GetDebugInfo()?.GetSequencePoints();
             if (sequencePoints != null)
             {
                 foreach (var sequencePoint in sequencePoints)
@@ -87,11 +102,7 @@ namespace ILCompiler.Logging
                 }
 
             }
-            FileName = correspondingSequencePoint?.Document;
-            MemberDefinition = methodBody.OwningMethod;
-            SourceLine = correspondingSequencePoint?.LineNumber;
-            SourceColumn = null;
-            ILOffset = ilOffset;
+            return correspondingSequencePoint;
         }
 
         public MessageOrigin WithInstructionOffset(MethodIL methodBody, int ilOffset)
@@ -118,11 +129,16 @@ namespace ILCompiler.Logging
             return sb.ToString();
         }
 
+        // Inside a method body the member and the offset decide the file and line, so those aren't compared.
         public bool Equals(MessageOrigin other) =>
-            (FileName, MemberDefinition, SourceLine, SourceColumn, ILOffset) == (other.FileName, other.MemberDefinition, other.SourceLine, other.SourceColumn, other.ILOffset);
+            (_methodBody != null) == (other._methodBody != null)
+            && (MemberDefinition, SourceColumn, ILOffset) == (other.MemberDefinition, other.SourceColumn, other.ILOffset)
+            && (_methodBody != null || (_fileName, _sourceLine) == (other._fileName, other._sourceLine));
 
         public override bool Equals(object? obj) => obj is MessageOrigin messageOrigin && Equals(messageOrigin);
-        public override int GetHashCode() => (FileName, MemberDefinition, SourceLine, SourceColumn, ILOffset).GetHashCode();
+        public override int GetHashCode() => _methodBody != null
+            ? (MemberDefinition, ILOffset).GetHashCode()
+            : (_fileName, MemberDefinition, _sourceLine, SourceColumn, ILOffset).GetHashCode();
         public static bool operator ==(MessageOrigin lhs, MessageOrigin rhs) => lhs.Equals(rhs);
         public static bool operator !=(MessageOrigin lhs, MessageOrigin rhs) => !lhs.Equals(rhs);
 

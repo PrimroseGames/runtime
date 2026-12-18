@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection.Metadata;
+using ILCompiler.DependencyAnalysisFramework;
 using ILCompiler.Logging;
 using ILLink.Shared;
 using ILLink.Shared.DataFlow;
@@ -68,6 +69,11 @@ namespace ILCompiler.Dataflow
                     return existingValue;
 
                 var newValue = CreateValueFromKey(key);
+
+                // Its warnings are logged by whoever adds it, which must be the dependency walk itself.
+                if (newValue.HasWarnings && SpeculativeExecution.IsActive)
+                    SpeculativeExecution.Abandon();
+
                 if (TryAdd(newValue))
                 {
                     created = true;
@@ -97,6 +103,8 @@ namespace ILCompiler.Dataflow
 
             // Stores a list of warnings to be emitted at the end of the cache construction
             private List<(MessageOrigin, DiagnosticId, string[])>? _warnings;
+
+            internal bool HasWarnings => _warnings != null;
 
             internal void LogWarnings(Logger? logger)
             {

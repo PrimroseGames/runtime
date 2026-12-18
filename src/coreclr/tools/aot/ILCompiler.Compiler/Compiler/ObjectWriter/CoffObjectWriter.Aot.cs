@@ -191,6 +191,7 @@ namespace ILCompiler.ObjectWriter
             Utf8String methodName,
             SymbolDefinition methodSymbol,
             INodeWithDebugInfo debugNode,
+            IEnumerable<NativeSequencePoint> sequencePoints,
             bool hasSequencePoints)
         {
             DebugEHClauseInfo[] clauses = null;
@@ -226,16 +227,17 @@ namespace ILCompiler.ObjectWriter
                     _debugFileTableBuilder,
                     methodName,
                     methodSymbol.Size,
-                    debugNode.GetNativeSequencePoints());
+                    sequencePoints);
             }
         }
 
         private protected override void EmitDebugThunkInfo(
             Utf8String methodName,
             SymbolDefinition methodSymbol,
-            INodeWithDebugInfo debugNode)
+            INodeWithDebugInfo debugNode,
+            IEnumerable<NativeSequencePoint> sequencePoints)
         {
-            if (!debugNode.GetNativeSequencePoints().Any())
+            if (!sequencePoints.Any())
                 return;
 
             CodeViewSymbolsBuilder debugSymbolsBuilder;
@@ -256,7 +258,7 @@ namespace ILCompiler.ObjectWriter
                 _debugFileTableBuilder,
                 methodName,
                 methodSymbol.Size,
-                debugNode.GetNativeSequencePoints());
+                sequencePoints);
         }
 
         private protected override void EmitDebugSections(IDictionary<Utf8String, SymbolDefinition> definedSymbols)

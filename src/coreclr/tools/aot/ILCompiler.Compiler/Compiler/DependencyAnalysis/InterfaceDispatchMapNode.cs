@@ -39,6 +39,8 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool StaticDependenciesAreComputed => true;
 
+        public override bool CanGetDataConcurrently => true;
+
         public override ObjectNodeSection GetSection(NodeFactory factory)
         {
             if (factory.Target.IsWindows)

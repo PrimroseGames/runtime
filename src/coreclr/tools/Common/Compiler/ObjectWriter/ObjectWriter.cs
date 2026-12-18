@@ -3,10 +3,14 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Xml.Linq;
 using ILCompiler.DependencyAnalysis;
 using ILCompiler.DependencyAnalysis.Wasm;
@@ -34,6 +38,9 @@ namespace ILCompiler.ObjectWriter
         private protected readonly OutputInfoBuilder _outputInfoBuilder;
         private readonly bool _isSingleFileCompilation;
         protected readonly Utf8StringBuilder _utf8StringBuilder = new();
+
+        // Threads that may prepare node data ahead of emission; 1 keeps everything on the calling thread, -1 is unlimited.
+        private int _parallelism = 1;
 
         private readonly Dictionary<ISymbolNode, Utf8String> _mangledNameMap = new();
 
@@ -297,13 +304,31 @@ namespace ILCompiler.ObjectWriter
             return symbolName;
         }
 
+        private Utf8String GetMangledName(ISymbolNode symbolNode, Utf8String precomputedName)
+        {
+            if (precomputedName.IsNull)
+                return GetMangledName(symbolNode);
+
+            ref Utf8String symbolName = ref CollectionsMarshal.GetValueRefOrAddDefault(_mangledNameMap, symbolNode, out bool exists);
+            if (!exists)
+                symbolName = precomputedName;
+
+            return symbolName;
+        }
+
+        private Utf8String ComputeMangledName(ISymbolNode symbolNode, Utf8StringBuilder builder)
+        {
+            symbolNode.AppendMangledName(_nodeFactory.NameMangler, builder.Clear());
+            return ExternCName(builder.ToUtf8String());
+        }
+
         private protected virtual void EmitSectionsAndLayout()
         {
         }
 
         private protected abstract void EmitObjectFile(Stream outputFileStream);
 
-        partial void EmitDebugInfo(IReadOnlyCollection<DependencyNode> nodes, Logger logger);
+        partial void EmitDebugInfo(List<(ObjectNode Node, Utf8String Name)> emittedNodes, Logger logger);
 
         private SortedSet<Utf8String> GetUndefinedSymbols()
         {
@@ -356,8 +381,27 @@ namespace ILCompiler.ObjectWriter
             List<ISymbolRangeNode> symbolRangeNodes = [];
             List<BlockToRelocate> blocksToRelocate = [];
             List<ChecksumsToCalculate> checksumRelocations = [];
-            foreach (DependencyNode depNode in nodes)
+
+            IReadOnlyList<DependencyNode> nodeList = nodes as IReadOnlyList<DependencyNode> ?? nodes.ToArray();
+            if (_parallelism != 1)
             {
+                // Settle method body folding before the preparing threads take the cores.
+                _nodeFactory.ObjectInterner.EnsureMap(_nodeFactory);
+            }
+            using OrderedPrefetcher<PreparedNode> preparer = _parallelism != 1
+                ? new OrderedPrefetcher<PreparedNode>(nodeList.Count, i => PrepareNode(nodeList[i]), PreparationThreadCount, maxItemsAhead: 256 * 1024)
+                : null;
+            using OrderedDumper orderedDumper = _parallelism != 1 && dumper is not null ? new OrderedDumper(dumper) : null;
+            dumper = orderedDumper ?? dumper;
+
+            // Nodes that made it into the object, with their mangled names, in emission order.
+            List<(ObjectNode Node, Utf8String Name)> emittedNodes = _options.HasFlag(ObjectWritingOptions.GenerateDebugInfo) ? [] : null;
+
+            for (int nodeIndex = 0; nodeIndex < nodeList.Count; nodeIndex++)
+            {
+                DependencyNode depNode = nodeList[nodeIndex];
+                PreparedNode prepared = preparer?.Get(nodeIndex) ?? default;
+
                 // TODO-WASM: emit symbol ranges properly when code and data are separated
                 // Right now we still need to determine placements for some traditionally text-placed nodes,
                 // such as DebugDirectoryEntryNode and AssemblyStubNode
@@ -388,14 +432,16 @@ namespace ILCompiler.ObjectWriter
                     }
                 }
 
-                ObjectData nodeContents = node.GetData(_nodeFactory);
+                ObjectData nodeContents = prepared.Data is not null
+                    ? node.CompleteConcurrentData(_nodeFactory, prepared.Data)
+                    : node.GetData(_nodeFactory);
 
                 dumper?.DumpObjectNode(_nodeFactory, node, nodeContents);
 
                 Utf8String currentSymbolName = default;
                 if (symbolNode != null)
                 {
-                    currentSymbolName = GetMangledName(symbolNode);
+                    currentSymbolName = GetMangledName(symbolNode, prepared.Name);
                 }
 
                 ObjectNodeSection section = node.GetSection(_nodeFactory);
@@ -426,9 +472,13 @@ namespace ILCompiler.ObjectWriter
                     RecordMethodDeclaration(codeNode);
                 }
 
-                foreach (ISymbolDefinitionNode n in nodeContents.DefinedSymbols)
+                ISymbolDefinitionNode[] definedSymbols = nodeContents.DefinedSymbols;
+                Utf8String[] preparedSymbolNames = prepared.Data?.DefinedSymbols == definedSymbols ? prepared.SymbolNames : null;
+                for (int symbolIndex = 0; symbolIndex < definedSymbols.Length; symbolIndex++)
                 {
-                    Utf8String mangledName = n == node ? currentSymbolName : GetMangledName(n);
+                    ISymbolDefinitionNode n = definedSymbols[symbolIndex];
+                    Utf8String mangledName = n == node ? currentSymbolName :
+                        GetMangledName(n, preparedSymbolNames is not null ? preparedSymbolNames[symbolIndex] : default);
                     Debug.Assert(((ulong)thumbBit & (ulong)(uint)n.Offset) == 0);
                     sectionWriter.EmitSymbolDefinition(
                         mangledName,
@@ -514,9 +564,13 @@ namespace ILCompiler.ObjectWriter
                     }
                 }
 
+                emittedNodes?.Add((node, currentSymbolName));
+
                 // Note that this has to be done last as not to advance the section writer position.
                 sectionWriter.EmitData(nodeContents.Data);
             }
+
+            preparer?.Dispose();
 
             foreach (ISymbolRangeNode range in symbolRangeNodes)
             {
@@ -589,7 +643,7 @@ namespace ILCompiler.ObjectWriter
 
             if (_options.HasFlag(ObjectWritingOptions.GenerateDebugInfo))
             {
-                EmitDebugInfo(nodes, logger);
+                EmitDebugInfo(emittedNodes, logger);
             }
 
             EmitSymbolTable(_definedSymbols, GetUndefinedSymbols());
@@ -607,6 +661,8 @@ namespace ILCompiler.ObjectWriter
             {
                 EmitChecksums(outputFileStream, checksumRelocations);
             }
+
+            orderedDumper?.Complete();
 
             if (_outputInfoBuilder is not null)
             {
@@ -706,7 +762,7 @@ namespace ILCompiler.ObjectWriter
 
         partial void EmitUnwindInfoForNode(ObjectNode node, Utf8String currentSymbolName, SectionWriter sectionWriter);
 
-        public static void EmitObject(string objectFilePath, IReadOnlyCollection<DependencyNode> nodes, NodeFactory factory, ObjectWritingOptions options, IObjectDumper dumper, Logger logger)
+        public static void EmitObject(string objectFilePath, IReadOnlyCollection<DependencyNode> nodes, NodeFactory factory, ObjectWritingOptions options, IObjectDumper dumper, Logger logger, int parallelism = 1)
         {
             var stopwatch = Stopwatch.StartNew();
 
@@ -714,6 +770,7 @@ namespace ILCompiler.ObjectWriter
                 factory.Target.IsApplePlatform ? new MachObjectWriter(factory, options) :
                 factory.Target.OperatingSystem == TargetOS.Windows ? new CoffObjectWriter(factory, options) :
                 new ElfObjectWriter(factory, options);
+            objectWriter._parallelism = parallelism;
 
             using Stream outputFileStream = new FileStream(objectFilePath, FileMode.Create);
             objectWriter.EmitObject(outputFileStream, nodes, dumper, logger);
@@ -728,6 +785,272 @@ namespace ILCompiler.ObjectWriter
             bool b = number.TryFormat(buffer, out int bytesWritten);
             Debug.Assert(b);
             return buffer.Slice(0, bytesWritten);
+        }
+
+        /// <summary>
+        /// What a preparing thread computed for one node ahead of emission.
+        /// </summary>
+        private struct PreparedNode
+        {
+            // Result of ObjectNode.GetDataConcurrently, or null when the node's data is computed at emission.
+            public ObjectData Data;
+
+            // Mangled name of the node, or null.
+            public Utf8String Name;
+
+            // Mangled names of Data.DefinedSymbols, index for index.
+            public Utf8String[] SymbolNames;
+        }
+
+        // Computed on a preparing thread; the emitting thread computes the node itself when this is default.
+        private PreparedNode PrepareNode(DependencyNode depNode)
+        {
+            if (depNode is ISymbolRangeNode || depNode is not ObjectNode node)
+                return default;
+
+            Utf8StringBuilder builder = t_preparationBuilder ??= new Utf8StringBuilder();
+
+            Utf8String name = default;
+            if (node is ISymbolNode symbolNode)
+                name = ComputeMangledName(symbolNode, builder);
+
+            ObjectData data = null;
+            Utf8String[] symbolNames = null;
+            if (node.CanGetDataConcurrently)
+            {
+                data = node.GetDataConcurrently(_nodeFactory);
+
+                ISymbolDefinitionNode[] definedSymbols = data.DefinedSymbols;
+                symbolNames = new Utf8String[definedSymbols.Length];
+                for (int i = 0; i < definedSymbols.Length; i++)
+                    symbolNames[i] = definedSymbols[i] == node ? name : ComputeMangledName(definedSymbols[i], builder);
+            }
+
+            return new PreparedNode { Name = name, Data = data, SymbolNames = symbolNames };
+        }
+
+        [ThreadStatic]
+        private static Utf8StringBuilder t_preparationBuilder;
+
+        private int PreparationThreadCount => Math.Max(1, (_parallelism > 0 ? _parallelism : Environment.ProcessorCount) - 1);
+
+        /// <summary>
+        /// Computes per-item results on other threads, a bounded distance ahead of a consumer that reads them in order.
+        /// An item whose computation throws reads as default, for the consumer to compute itself.
+        /// </summary>
+        private sealed class OrderedPrefetcher<T> : IDisposable
+        {
+            private const int ChunkSize = 256;
+
+            private readonly Func<int, T> _compute;
+            private readonly int _count;
+            private readonly int _maxChunksAhead;
+            private readonly T[][] _chunks;
+            private readonly bool[] _chunkReady;
+            private readonly object _sync = new object();
+            private int _nextChunk = -1;
+            private int _consumedChunks;
+            private int _currentChunk = -1;
+            private T[] _current;
+            private bool _stopped;
+
+            public OrderedPrefetcher(int count, Func<int, T> compute, int threadCount, int maxItemsAhead)
+            {
+                _compute = compute;
+                _count = count;
+                _maxChunksAhead = Math.Max(1, maxItemsAhead / ChunkSize);
+
+                int chunkCount = (count + ChunkSize - 1) / ChunkSize;
+                _chunks = new T[chunkCount][];
+                _chunkReady = new bool[chunkCount];
+
+                threadCount = Math.Min(threadCount, chunkCount);
+                for (int i = 0; i < threadCount; i++)
+                {
+                    new Thread(ComputeChunks) { IsBackground = true, Name = "Object writer preparation" }.Start();
+                }
+            }
+
+            public T Get(int index)
+            {
+                int chunkIndex = index / ChunkSize;
+                if (chunkIndex != _currentChunk)
+                {
+                    lock (_sync)
+                    {
+                        // Chunks are consumed in order, so everything before this one is done with.
+                        for (int i = _consumedChunks; i < chunkIndex; i++)
+                            _chunks[i] = null;
+                        _consumedChunks = chunkIndex;
+                        Monitor.PulseAll(_sync);
+
+                        while (!_chunkReady[chunkIndex])
+                            Monitor.Wait(_sync);
+
+                        _current = _chunks[chunkIndex];
+                        _currentChunk = chunkIndex;
+                    }
+                }
+
+                return _current[index - chunkIndex * ChunkSize];
+            }
+
+            public void Dispose()
+            {
+                lock (_sync)
+                {
+                    _stopped = true;
+                    _current = null;
+                    Array.Clear(_chunks);
+                    Monitor.PulseAll(_sync);
+                }
+            }
+
+            private void ComputeChunks()
+            {
+                int chunkCount = _chunks.Length;
+
+                while (true)
+                {
+                    // Chunks are taken in order, so the one the consumer waits for is always taken and never held back.
+                    int chunkIndex = Interlocked.Increment(ref _nextChunk);
+                    if (chunkIndex >= chunkCount)
+                        return;
+
+                    lock (_sync)
+                    {
+                        while (chunkIndex - _consumedChunks >= _maxChunksAhead && !_stopped)
+                            Monitor.Wait(_sync);
+
+                        if (_stopped)
+                            return;
+                    }
+
+                    int start = chunkIndex * ChunkSize;
+                    var chunk = new T[Math.Min(ChunkSize, _count - start)];
+                    try
+                    {
+                        for (int i = 0; i < chunk.Length; i++)
+                        {
+                            try
+                            {
+                                chunk[i] = _compute(start + i);
+                            }
+                            catch (Exception)
+                            {
+                                // The consumer computes this item itself and reports any failure in order.
+                                chunk[i] = default;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        lock (_sync)
+                        {
+                            if (!_stopped)
+                                _chunks[chunkIndex] = chunk;
+                            _chunkReady[chunkIndex] = true;
+                            Monitor.PulseAll(_sync);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Hands nodes to a dumper on a thread of its own, in the order they are reported.
+        /// </summary>
+        private sealed class OrderedDumper : IObjectDumper, IDisposable
+        {
+            private const int BatchSize = 256;
+
+            private readonly IObjectDumper _inner;
+            private readonly BlockingCollection<DumpItem[]> _batches = new BlockingCollection<DumpItem[]>(boundedCapacity: 1024);
+            private readonly Thread _thread;
+            private DumpItem[] _batch = new DumpItem[BatchSize];
+            private int _batchCount;
+            private Exception _exception;
+
+            private struct DumpItem
+            {
+                public NodeFactory Factory;
+                public ObjectNode Node;
+                public ObjectData Data;
+                public ISymbolNode FoldedInto;
+            }
+
+            public OrderedDumper(IObjectDumper inner)
+            {
+                _inner = inner;
+                _thread = new Thread(Run) { IsBackground = true, Name = "Object dumper" };
+                _thread.Start();
+            }
+
+            public void DumpObjectNode(NodeFactory factory, ObjectNode node, ObjectData objectData)
+                => Add(new DumpItem { Factory = factory, Node = node, Data = objectData });
+
+            public void ReportFoldedNode(NodeFactory factory, ObjectNode originalNode, ISymbolNode targetNode)
+                => Add(new DumpItem { Factory = factory, Node = originalNode, FoldedInto = targetNode });
+
+            private void Add(DumpItem item)
+            {
+                _batch[_batchCount++] = item;
+                if (_batchCount == BatchSize)
+                    Flush();
+            }
+
+            private void Flush()
+            {
+                if (_batchCount == 0)
+                    return;
+
+                Array.Resize(ref _batch, _batchCount);
+                _batches.Add(_batch);
+                _batch = new DumpItem[BatchSize];
+                _batchCount = 0;
+            }
+
+            private void Run()
+            {
+                foreach (DumpItem[] batch in _batches.GetConsumingEnumerable())
+                {
+                    if (_exception is not null)
+                        continue;
+
+                    try
+                    {
+                        foreach (DumpItem item in batch)
+                        {
+                            if (item.FoldedInto is not null)
+                                _inner.ReportFoldedNode(item.Factory, item.Node, item.FoldedInto);
+                            else
+                                _inner.DumpObjectNode(item.Factory, item.Node, item.Data);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _exception = ex;
+                    }
+                }
+            }
+
+            /// <summary>
+            /// Waits until the dumper has seen every node and rethrows what it threw.
+            /// </summary>
+            public void Complete()
+            {
+                Flush();
+                _batches.CompleteAdding();
+                _thread.Join();
+                if (_exception is not null)
+                    ExceptionDispatchInfo.Throw(_exception);
+            }
+
+            public void Dispose()
+            {
+                if (!_batches.IsAddingCompleted)
+                    _batches.CompleteAdding();
+            }
         }
 
         private struct ProgressReporter

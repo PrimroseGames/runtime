@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 
+using ILCompiler.DependencyAnalysisFramework;
+
 using Internal.IL;
 using Internal.IL.Stubs;
 using Internal.Runtime;
@@ -228,6 +230,10 @@ namespace ILCompiler.DependencyAnalysis
             => (_virtualMethodAnalysisFlags & VirtualMethodAnalysisFlags.InterestingForDynamicDependencies) != 0;
 
         public override bool StaticDependenciesAreComputed => true;
+
+        public override bool CanGetDataConcurrently => true;
+
+        public override DependencyPrecomputation Precomputation => DependencyPrecomputation.ConditionalStaticDependencies;
 
         public virtual void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
@@ -1273,6 +1279,7 @@ namespace ILCompiler.DependencyAnalysis
             public int Offset => 0;
             public override bool IsShareable => true;
             public override bool ShouldSkipEmittingObjectNode(NodeFactory factory) => _type.ShouldSkipEmittingObjectNode(factory);
+            public override bool CanGetDataConcurrently => true;
 
             public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
             {

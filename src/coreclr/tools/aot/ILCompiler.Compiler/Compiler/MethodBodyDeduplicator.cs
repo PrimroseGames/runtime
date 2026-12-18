@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 
 using ILCompiler.DependencyAnalysis;
 
@@ -15,11 +16,14 @@ namespace ILCompiler
     public sealed class MethodBodyDeduplicator : IObjectDataDeduplicator
     {
         private readonly bool _genericsOnly;
+        private readonly int _parallelism;
         private int _previousHashCount;
+        private IMethodBodyNode[] _candidates;
 
-        public MethodBodyDeduplicator(bool genericsOnly)
+        public MethodBodyDeduplicator(bool genericsOnly, int parallelism = 1)
         {
             _genericsOnly = genericsOnly;
+            _parallelism = parallelism;
         }
 
         public bool CanFold(MethodDesc method)
@@ -37,6 +41,40 @@ namespace ILCompiler
         {
             var methodHash = new HashSet<MethodInternKey>(_previousHashCount, new MethodInternComparer(factory, previousSymbolRemapping, _genericsOnly));
 
+            IMethodBodyNode[] candidates = _candidates ??= GetFoldingCandidates(factory);
+
+            // Keys only read the previous pass's mapping, so they can be built in any order; folding decisions below stay in body order.
+            var keys = new MethodInternKey[candidates.Length];
+            if (_parallelism != 1)
+            {
+                Parallel.For(0, candidates.Length, new ParallelOptions { MaxDegreeOfParallelism = _parallelism },
+                    i => keys[i] = new MethodInternKey(candidates[i], factory, previousSymbolRemapping));
+            }
+            else
+            {
+                for (int i = 0; i < candidates.Length; i++)
+                    keys[i] = new MethodInternKey(candidates[i], factory, previousSymbolRemapping);
+            }
+
+            foreach (MethodInternKey key in keys)
+            {
+                IMethodBodyNode body = key.Method;
+                if (methodHash.TryGetValue(key, out MethodInternKey found))
+                {
+                    symbolRemapping.TryAdd(body, found.Method);
+                }
+                else
+                {
+                    methodHash.Add(key);
+                }
+            }
+
+            _previousHashCount = methodHash.Count;
+        }
+
+        private IMethodBodyNode[] GetFoldingCandidates(NodeFactory factory)
+        {
+            var candidates = new List<IMethodBodyNode>();
             foreach (IMethodBodyNode body in factory.MetadataManager.GetCompiledMethodBodies())
             {
                 if (!CanFold(body.Method))
@@ -51,18 +89,9 @@ namespace ILCompiler
                 if (!factory.GetSymbolAlternateName(body, out _).IsNull)
                     continue;
 
-                var key = new MethodInternKey(body, factory, previousSymbolRemapping);
-                if (methodHash.TryGetValue(key, out MethodInternKey found))
-                {
-                    symbolRemapping.TryAdd(body, found.Method);
-                }
-                else
-                {
-                    methodHash.Add(key);
-                }
+                candidates.Add(body);
             }
-
-            _previousHashCount = methodHash.Count;
+            return candidates.ToArray();
         }
 
         private sealed class MethodInternKey

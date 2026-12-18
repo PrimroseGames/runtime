@@ -52,6 +52,12 @@ namespace ILCompiler.DependencyAnalysisFramework
         public abstract void ComputeMarkedNodes();
 
         /// <summary>
+        /// Number of threads that compute the dependencies of queued nodes ahead of the walk, for nodes that allow it
+        /// (see <see cref="DependencyNodeCore{DependencyContextType}.Precomputation"/>). 1 or less computes all of them on the walking thread.
+        /// </summary>
+        public int PrecomputationParallelism { get; set; }
+
+        /// <summary>
         /// This event is triggered when a node is added to the graph.
         /// </summary>
         public abstract event Action<DependencyNodeCore<DependencyContextType>> NewMarkedNode;

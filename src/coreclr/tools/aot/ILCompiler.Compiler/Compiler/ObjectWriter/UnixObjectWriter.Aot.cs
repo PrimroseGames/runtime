@@ -249,6 +249,7 @@ namespace ILCompiler.ObjectWriter
             Utf8String methodName,
             SymbolDefinition methodSymbol,
             INodeWithDebugInfo debugNode,
+            IEnumerable<NativeSequencePoint> sequencePoints,
             bool hasSequencePoints)
         {
             DebugEHClauseInfo[] clauses = null;
@@ -275,7 +276,7 @@ namespace ILCompiler.ObjectWriter
                         methodSymbol.SectionIndex,
                         section.SymbolName,
                         methodSymbol.Value,
-                        debugNode.GetNativeSequencePoints());
+                        sequencePoints);
                 }
             }
         }

@@ -332,6 +332,19 @@ namespace ILLink.Shared.TrimAnalysis
 
             protected override TypeAnnotations CreateValueFromKey(TypeDesc key)
             {
+                Logger.EnterCachedComputation();
+                try
+                {
+                    return BuildTypeAnnotations(key);
+                }
+                finally
+                {
+                    Logger.ExitCachedComputation();
+                }
+            }
+
+            private TypeAnnotations BuildTypeAnnotations(TypeDesc key)
+            {
                 // We scan the entire type at this point; the reason for doing that is properties.
                 //
                 // We allow annotating properties, but those annotations need to flow onto individual get/set methods

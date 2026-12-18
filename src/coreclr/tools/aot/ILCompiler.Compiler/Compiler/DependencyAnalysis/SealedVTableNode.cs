@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using Internal.Runtime;
 using Internal.Text;
 using Internal.TypeSystem;
@@ -109,7 +110,9 @@ namespace ILCompiler.DependencyAnalysis
             if (relocsOnly && !declTypeVTable.HasKnownVirtualMethodUse)
                 return false;
 
-            _sealedVTableEntries = new List<SealedVTableEntry>();
+            // Built locally and published when complete: threads that race here build identical lists.
+            var sealedVTableEntries = new List<SealedVTableEntry>();
+            DependencyList nonRelocationDependencies = null;
 
             // Interfaces don't have any instance virtual slots with the exception of interfaces that provide
             // IDynamicInterfaceCastable implementation.
@@ -140,7 +143,7 @@ namespace ILCompiler.DependencyAnalysis
                     else
                         node = factory.MethodEntrypoint(implMethod.GetCanonMethodTarget(CanonicalFormKind.Specific), unboxingStub: !implMethod.Signature.IsStatic && declType.IsValueType);
 
-                    _sealedVTableEntries.Add(SealedVTableEntry.FromVirtualMethod(implMethod, node));
+                    sealedVTableEntries.Add(SealedVTableEntry.FromVirtualMethod(implMethod, node));
                 }
             }
 
@@ -200,7 +203,7 @@ namespace ILCompiler.DependencyAnalysis
                                 else
                                     node = factory.MethodEntrypoint(targetMethod.GetCanonMethodTarget(CanonicalFormKind.Specific), unboxingStub: !targetMethod.Signature.IsStatic && declType.IsValueType);
 
-                                _sealedVTableEntries.Add(SealedVTableEntry.FromVirtualMethod(targetMethod, node));
+                                sealedVTableEntries.Add(SealedVTableEntry.FromVirtualMethod(targetMethod, node));
                             }
                         }
                     }
@@ -224,8 +227,8 @@ namespace ILCompiler.DependencyAnalysis
                                 // The above thunk will index into interface list to find the right context. Make sure to keep all interfaces prior to this one
                                 for (int i = 0; i <= providingInterfaceIndex; i++)
                                 {
-                                    _nonRelocationDependencies ??= new DependencyList();
-                                    _nonRelocationDependencies.Add(factory.InterfaceUse(declTypeRuntimeInterfaces[i].GetTypeDefinition()), "Interface with shared default methods folows this");
+                                    nonRelocationDependencies ??= new DependencyList();
+                                    nonRelocationDependencies.Add(factory.InterfaceUse(declTypeRuntimeInterfaces[i].GetTypeDefinition()), "Interface with shared default methods folows this");
                                 }
                             }
 
@@ -235,11 +238,14 @@ namespace ILCompiler.DependencyAnalysis
                             else
                                 node = factory.MethodEntrypoint(canonImplMethod, unboxingStub: implMethod.OwningType.IsValueType && !implMethod.Signature.IsStatic);
 
-                            _sealedVTableEntries.Add(SealedVTableEntry.FromDefaultInterfaceMethod(implMethod, providingInterfaceDefinitionType, node));
+                            sealedVTableEntries.Add(SealedVTableEntry.FromDefaultInterfaceMethod(implMethod, providingInterfaceDefinitionType, node));
                         }
                     }
                 }
             }
+
+            _nonRelocationDependencies = nonRelocationDependencies;
+            Volatile.Write(ref _sealedVTableEntries, sealedVTableEntries);
 
             return true;
         }

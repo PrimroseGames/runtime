@@ -42,6 +42,7 @@ namespace ILCompiler
         {
             _helperCache = new HelperCache(this);
             _parallelism = parallelism;
+            dependencyGraph.PrecomputationParallelism = parallelism;
         }
 
         protected override void CompileInternal(string outputFile, ObjectDumper dumper)

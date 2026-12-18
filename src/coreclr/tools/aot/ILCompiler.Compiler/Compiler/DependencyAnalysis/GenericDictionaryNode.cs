@@ -33,6 +33,8 @@ namespace ILCompiler.DependencyAnalysis
 
         public sealed override bool IsShareable => true;
 
+        public sealed override bool CanGetDataConcurrently => true;
+
         int ISymbolNode.Offset => 0;
 
         public abstract void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb);

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Threading.Tasks;
 
 namespace ILCompiler.DependencyAnalysisFramework
 {
@@ -177,10 +178,139 @@ namespace ILCompiler.DependencyAnalysisFramework
             ComputeDependencyRoutine?.Invoke(deferredStaticDependencies);
         }
 
+        private sealed class PrecomputedDependencies
+        {
+            public DependencyPrecomputation Parts;
+            public IEnumerable<DependencyNodeCore<DependencyContextType>.DependencyListEntry> StaticDependencies;
+            public List<Action> StaticSideEffects;
+            public bool HasConditionalStaticDependencies;
+            public IEnumerable<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> ConditionalStaticDependencies;
+            public List<Action> ConditionalSideEffects;
+        }
+
+        private static readonly object s_queuedForPrecomputation = new object();
+        private List<DependencyNodeCore<DependencyContextType>> _precomputationQueue = new List<DependencyNodeCore<DependencyContextType>>();
+        private int _precomputationQueuedCount;
+
+        // Queues a newly marked node whose dependencies can be computed ahead of the walk.
+        private void QueueForPrecomputation(DependencyNodeCore<DependencyContextType> node)
+        {
+            if (PrecomputationParallelism > 1 && node.Precomputation != DependencyPrecomputation.None)
+            {
+                node._precomputed = s_queuedForPrecomputation;
+                _precomputationQueue.Add(node);
+                _precomputationQueuedCount++;
+            }
+        }
+
+        // Returns the node's precomputed dependencies, computing a batch of queued nodes on all threads if enough are waiting.
+        private PrecomputedDependencies TakePrecomputedDependencies(DependencyNodeCore<DependencyContextType> node)
+        {
+            object state = node._precomputed;
+            if (state == null)
+                return null;
+
+            if (ReferenceEquals(state, s_queuedForPrecomputation))
+            {
+                if (_precomputationQueuedCount >= PrecomputationParallelism)
+                {
+                    RunPrecomputationBatch();
+                    state = node._precomputed;
+                }
+
+                if (ReferenceEquals(state, s_queuedForPrecomputation))
+                    _precomputationQueuedCount--;
+            }
+
+            node._precomputed = null;
+            return state as PrecomputedDependencies;
+        }
+
+        private void RunPrecomputationBatch()
+        {
+            var batch = new DependencyNodeCore<DependencyContextType>[_precomputationQueuedCount];
+            int count = 0;
+            foreach (DependencyNodeCore<DependencyContextType> queued in _precomputationQueue)
+            {
+                if (ReferenceEquals(queued._precomputed, s_queuedForPrecomputation))
+                    batch[count++] = queued;
+            }
+            Debug.Assert(count == batch.Length);
+
+            _precomputationQueue.Clear();
+            _precomputationQueuedCount = 0;
+
+            Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = PrecomputationParallelism }, i =>
+            {
+                DependencyNodeCore<DependencyContextType> node = batch[i];
+                node._precomputed = Precompute(node);
+            });
+        }
+
+        // Runs on a worker thread. Returns null when the walk must compute the node itself.
+        private PrecomputedDependencies Precompute(DependencyNodeCore<DependencyContextType> node)
+        {
+            var result = new PrecomputedDependencies { Parts = node.Precomputation };
+            SpeculativeExecution.Begin();
+            try
+            {
+                if ((result.Parts & DependencyPrecomputation.StaticDependencies) != 0)
+                {
+                    result.StaticDependencies = Materialize(node.GetStaticDependencies(_dependencyContext));
+                    result.StaticSideEffects = SpeculativeExecution.TakeDeferred();
+                }
+
+                if ((result.Parts & DependencyPrecomputation.ConditionalStaticDependencies) != 0)
+                {
+                    result.HasConditionalStaticDependencies = node.HasConditionalStaticDependencies;
+                    if (result.HasConditionalStaticDependencies)
+                        result.ConditionalStaticDependencies = Materialize(node.GetConditionalStaticDependencies(_dependencyContext));
+                    result.ConditionalSideEffects = SpeculativeExecution.TakeDeferred();
+                }
+
+                return result;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                SpeculativeExecution.End();
+            }
+        }
+
+        private static IEnumerable<T> Materialize<T>(IEnumerable<T> sequence)
+        {
+            return sequence == null || sequence is ICollection<T> ? sequence : new List<T>(sequence);
+        }
+
+        private static void RunSideEffects(List<Action> sideEffects)
+        {
+            if (sideEffects != null)
+            {
+                foreach (Action sideEffect in sideEffects)
+                    sideEffect();
+            }
+        }
+
         // Internal details
         private void GetStaticDependenciesImpl(DependencyNodeCore<DependencyContextType> node)
         {
-            IEnumerable<DependencyNodeCore<DependencyContextType>.DependencyListEntry> staticDependencies = node.GetStaticDependencies(_dependencyContext);
+            PrecomputedDependencies precomputed = TakePrecomputedDependencies(node);
+            DependencyPrecomputation precomputedParts = precomputed?.Parts ?? DependencyPrecomputation.None;
+
+            IEnumerable<DependencyNodeCore<DependencyContextType>.DependencyListEntry> staticDependencies;
+            if ((precomputedParts & DependencyPrecomputation.StaticDependencies) != 0)
+            {
+                RunSideEffects(precomputed.StaticSideEffects);
+                staticDependencies = precomputed.StaticDependencies;
+            }
+            else
+            {
+                staticDependencies = node.GetStaticDependencies(_dependencyContext);
+            }
+
             if (staticDependencies != null)
             {
                 foreach (DependencyNodeCore<DependencyContextType>.DependencyListEntry dependency in staticDependencies)
@@ -189,9 +319,24 @@ namespace ILCompiler.DependencyAnalysisFramework
                 }
             }
 
-            if (node.HasConditionalStaticDependencies)
+            bool hasConditionalStaticDependencies;
+            IEnumerable<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> conditionalStaticDependencies = null;
+            if ((precomputedParts & DependencyPrecomputation.ConditionalStaticDependencies) != 0)
             {
-                foreach (DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry dependency in node.GetConditionalStaticDependencies(_dependencyContext))
+                RunSideEffects(precomputed.ConditionalSideEffects);
+                hasConditionalStaticDependencies = precomputed.HasConditionalStaticDependencies;
+                conditionalStaticDependencies = precomputed.ConditionalStaticDependencies;
+            }
+            else
+            {
+                hasConditionalStaticDependencies = node.HasConditionalStaticDependencies;
+                if (hasConditionalStaticDependencies)
+                    conditionalStaticDependencies = node.GetConditionalStaticDependencies(_dependencyContext);
+            }
+
+            if (hasConditionalStaticDependencies)
+            {
+                foreach (DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry dependency in conditionalStaticDependencies)
                 {
                     if (dependency.OtherReasonNode is null || dependency.OtherReasonNode.Marked)
                     {
@@ -342,6 +487,9 @@ namespace ILCompiler.DependencyAnalysisFramework
                     }
                 } while ((_markStack.Count != 0) || (_deferredStaticDependencies.Count != 0));
 
+                Debug.Assert(_precomputationQueuedCount == 0);
+                _precomputationQueue.Clear();
+
                 if (_resultSorter != null)
                     _markedNodes.MergeSortAllowDuplicates(_resultSorter);
 
@@ -360,6 +508,7 @@ namespace ILCompiler.DependencyAnalysisFramework
 
                 _markStack.Push(node);
                 _markedNodes.Add(node);
+                QueueForPrecomputation(node);
 
                 node.CallOnMarked(_dependencyContext);
 

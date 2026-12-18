@@ -30,6 +30,23 @@ namespace ILCompiler.DependencyAnalysis
 
         public abstract ObjectData GetData(NodeFactory factory, bool relocsOnly = false);
 
+        /// <summary>
+        /// Whether <see cref="GetDataConcurrently"/> may run on any thread, alongside other nodes' data and out of
+        /// emission order, once marking is complete.
+        /// </summary>
+        public virtual bool CanGetDataConcurrently => false;
+
+        /// <summary>
+        /// The part of <see cref="GetData"/> that does not depend on emission order. Only called when
+        /// <see cref="CanGetDataConcurrently"/> is true.
+        /// </summary>
+        public virtual ObjectData GetDataConcurrently(NodeFactory factory) => GetData(factory);
+
+        /// <summary>
+        /// Turns the result of <see cref="GetDataConcurrently"/> into what <see cref="GetData"/> returns. Called in emission order.
+        /// </summary>
+        public virtual ObjectData CompleteConcurrentData(NodeFactory factory, ObjectData data) => data;
+
         public abstract ObjectNodeSection GetSection(NodeFactory factory);
 
         /// <summary>

@@ -31,6 +31,7 @@
     <Compile Include="IDependencyNode.cs" />
     <Compile Include="NoLogStrategy.cs" />
     <Compile Include="PerfEventSource.cs" />
+    <Compile Include="SpeculativeExecution.cs" />
     <Compile Include="..\..\Common\Sorting\ArrayAccessor.cs">
       <Link>Sorting\ArrayAccessor.cs</Link>
     </Compile>

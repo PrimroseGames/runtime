@@ -79,6 +79,7 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => _runtimeDependencies.Count > 0;
         public override bool HasConditionalStaticDependencies => false;
         public override bool StaticDependenciesAreComputed => true;
+        public override DependencyPrecomputation Precomputation => DependencyPrecomputation.StaticDependencies;
         public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory context) => null;
     }
 }

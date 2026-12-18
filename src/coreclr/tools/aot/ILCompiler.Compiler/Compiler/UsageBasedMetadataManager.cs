@@ -1098,7 +1098,15 @@ namespace ILCompiler
 
             protected override AssemblyFeatureInfo CreateValueFromKey(EcmaModule key)
             {
-                return new AssemblyFeatureInfo(key, _logger, _switchValues);
+                Logger.EnterCachedComputation();
+                try
+                {
+                    return new AssemblyFeatureInfo(key, _logger, _switchValues);
+                }
+                finally
+                {
+                    Logger.ExitCachedComputation();
+                }
             }
         }
 

@@ -19,20 +19,29 @@ namespace ILCompiler.DependencyAnalysis
             ObjectData result = GetDehydratableData(factory, relocsOnly);
 
             // If we're not actually generating data yet, don't dehydrate
-            bool skipDehydrating = relocsOnly;
+            if (relocsOnly)
+                return result;
 
+            return CompleteConcurrentData(factory, result);
+        }
+
+        public sealed override ObjectData GetDataConcurrently(NodeFactory factory)
+            => GetDehydratableData(factory, relocsOnly: false);
+
+        public sealed override ObjectData CompleteConcurrentData(NodeFactory factory, ObjectData data)
+        {
             // If dehydration is not active, don't dehydrate
-            skipDehydrating |= !factory.MetadataManager.IsDataDehydrated;
+            bool skipDehydrating = !factory.MetadataManager.IsDataDehydrated;
 
             // If the data would be placed into an uninitialized section, that's better
             // than dehydrating a bunch of zeros.
             skipDehydrating |= GetDehydratedSection(factory).Type == SectionType.Uninitialized;
 
             if (skipDehydrating)
-                return result;
+                return data;
 
-            // Otherwise return the dehydrated data
-            return factory.MetadataManager.PrepareForDehydration(this, result);
+            // Otherwise return the dehydrated data. This records the data in emission order.
+            return factory.MetadataManager.PrepareForDehydration(this, data);
         }
 
         protected abstract ObjectNodeSection GetDehydratedSection(NodeFactory factory);

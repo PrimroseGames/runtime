@@ -6,6 +6,14 @@ using System.Collections.Generic;
 
 namespace ILCompiler.DependencyAnalysisFramework
 {
+    [Flags]
+    public enum DependencyPrecomputation
+    {
+        None = 0,
+        StaticDependencies = 1,
+        ConditionalStaticDependencies = 2,
+    }
+
     public abstract class DependencyNodeCore<DependencyContextType> : DependencyNode, IDependencyNode<DependencyContextType>
     {
         public struct DependencyListEntry
@@ -122,6 +130,16 @@ namespace ILCompiler.DependencyAnalysisFramework
         }
 
         public virtual int DependencyPhaseForDeferredStaticComputation { get; }
+
+        /// <summary>
+        /// Parts of the dependency computation that read no state the walk changes and are safe to run
+        /// on several threads at once, so they may be computed before the walk reaches the node.
+        /// Logging during them must go through <see cref="SpeculativeExecution"/>.
+        /// </summary>
+        public virtual DependencyPrecomputation Precomputation => DependencyPrecomputation.None;
+
+        // Analyzer bookkeeping for precomputation: null, a queued marker, or the precomputed result.
+        internal object _precomputed;
 
         public abstract IEnumerable<DependencyListEntry> GetStaticDependencies(DependencyContextType context);
 

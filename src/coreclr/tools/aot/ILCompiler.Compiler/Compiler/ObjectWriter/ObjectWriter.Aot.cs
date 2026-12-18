@@ -59,38 +59,35 @@ namespace ILCompiler.ObjectWriter
             Utf8String methodName,
             SymbolDefinition methodSymbol,
             INodeWithDebugInfo debugNode,
+            IEnumerable<NativeSequencePoint> sequencePoints,
             bool hasSequencePoints);
 
         private protected virtual void EmitDebugThunkInfo(
             Utf8String methodName,
             SymbolDefinition methodSymbol,
-            INodeWithDebugInfo debugNode)
+            INodeWithDebugInfo debugNode,
+            IEnumerable<NativeSequencePoint> sequencePoints)
         {
         }
 
         private protected abstract void EmitDebugSections(IDictionary<Utf8String, SymbolDefinition> definedSymbols);
 
-        partial void EmitDebugInfo(IReadOnlyCollection<DependencyNode> nodes, Logger logger)
+        partial void EmitDebugInfo(List<(ObjectNode Node, Utf8String Name)> emittedNodes, Logger logger)
         {
             if (logger.IsVerbose)
                 logger.LogMessage($"Emitting debug information");
 
             _userDefinedTypeDescriptor = new UserDefinedTypeDescriptor(CreateDebugInfoBuilder(), _nodeFactory);
 
-            foreach (DependencyNode depNode in nodes)
-            {
-                ObjectNode node = depNode as ObjectNode;
-                if (node is null || node.ShouldSkipEmittingObjectNode(_nodeFactory))
-                {
-                    continue;
-                }
+            // Sequence points are decoded from symbol files on other threads; type indices are assigned here, in order.
+            using OrderedPrefetcher<NativeSequencePoint[]> sequencePointPrefetcher = _parallelism != 1
+                ? new OrderedPrefetcher<NativeSequencePoint[]>(emittedNodes.Count, i => GetSequencePointsConcurrently(emittedNodes[i].Node), PreparationThreadCount, maxItemsAhead: 64 * 1024)
+                : null;
 
-                ISymbolNode symbolNode = node as ISymbolNode;
-                ISymbolNode deduplicatedSymbolNode = _nodeFactory.ObjectInterner.GetDeduplicatedSymbol(_nodeFactory, symbolNode);
-                if (deduplicatedSymbolNode != symbolNode)
-                {
-                    continue;
-                }
+            for (int nodeIndex = 0; nodeIndex < emittedNodes.Count; nodeIndex++)
+            {
+                (ObjectNode node, Utf8String nodeName) = emittedNodes[nodeIndex];
+                NativeSequencePoint[] preparedSequencePoints = sequencePointPrefetcher?.Get(nodeIndex);
 
                 // Ensure any allocated MethodTables have debug info
                 if (node is ConstructedEETypeNode methodTable)
@@ -100,18 +97,19 @@ namespace ILCompiler.ObjectWriter
 
                 if (node is INodeWithDebugInfo debugNode and ISymbolDefinitionNode symbolDefinitionNode)
                 {
-                    Utf8String methodName = GetMangledName(symbolDefinitionNode);
+                    Utf8String methodName = nodeName.IsNull ? GetMangledName(symbolDefinitionNode) : nodeName;
                     if (_definedSymbols.TryGetValue(methodName, out var methodSymbol))
                     {
+                        IEnumerable<NativeSequencePoint> sequencePoints = preparedSequencePoints ?? debugNode.GetNativeSequencePoints();
                         if (node is IMethodNode methodNode)
                         {
-                            bool hasSequencePoints = debugNode.GetNativeSequencePoints().Any();
+                            bool hasSequencePoints = sequencePoints.Any();
                             uint methodTypeIndex = hasSequencePoints ? _userDefinedTypeDescriptor.GetMethodFunctionIdTypeIndex(methodNode.Method) : 0;
-                            EmitDebugFunctionInfo(methodTypeIndex, methodName, methodSymbol, debugNode, hasSequencePoints);
+                            EmitDebugFunctionInfo(methodTypeIndex, methodName, methodSymbol, debugNode, sequencePoints, hasSequencePoints);
                         }
                         else
                         {
-                            EmitDebugThunkInfo(methodName, methodSymbol, debugNode);
+                            EmitDebugThunkInfo(methodName, methodSymbol, debugNode, sequencePoints);
                         }
                     }
                 }
@@ -125,6 +123,9 @@ namespace ILCompiler.ObjectWriter
 
             EmitDebugSections(_definedSymbols);
         }
+
+        private static NativeSequencePoint[] GetSequencePointsConcurrently(ObjectNode node)
+            => node is INodeWithDebugInfo debugNode and ISymbolDefinitionNode ? debugNode.GetNativeSequencePoints().ToArray() : null;
 
         private protected abstract void CreateEhSections();
 

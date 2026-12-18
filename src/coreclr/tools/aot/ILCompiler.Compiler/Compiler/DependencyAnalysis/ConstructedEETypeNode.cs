@@ -87,7 +87,10 @@ namespace ILCompiler.DependencyAnalysis
             return factory.ConstructedTypeSymbol(interfaceType.NormalizeInstantiation());
         }
 
-        protected override int GCDescSize => GCDescEncoder.GetGCDescSize(_type);
+        private int _gcDescSize = -1;
+
+        // Racing threads compute the same value.
+        protected override int GCDescSize => _gcDescSize >= 0 ? _gcDescSize : (_gcDescSize = GCDescEncoder.GetGCDescSize(_type));
 
         protected override void OutputGCDesc(ref ObjectDataBuilder builder)
         {

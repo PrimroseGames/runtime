@@ -24,7 +24,8 @@ namespace ILCompiler
     public sealed class ObjectDataInterner
     {
         private readonly IObjectDataDeduplicator[] _deduplicators;
-        private Dictionary<ISymbolNode, ISymbolNode> _symbolRemapping;
+        private volatile Dictionary<ISymbolNode, ISymbolNode> _symbolRemapping;
+        private readonly object _lock = new object();
 
         public static ObjectDataInterner Null { get; } = new ObjectDataInterner() { _symbolRemapping = new() };
 
@@ -33,28 +34,37 @@ namespace ILCompiler
             _deduplicators = deduplicators;
         }
 
-        private void EnsureMap(NodeFactory factory)
+        /// <summary>
+        /// Computes the deduplication map if it isn't computed yet. Safe to call from any thread once marking is complete.
+        /// </summary>
+        public void EnsureMap(NodeFactory factory)
         {
             Debug.Assert(factory.MarkingComplete);
 
             if (_symbolRemapping != null)
                 return;
 
-            Dictionary<ISymbolNode, ISymbolNode> previousSymbolRemapping;
-            Dictionary<ISymbolNode, ISymbolNode> symbolRemapping = null;
-
-            do
+            lock (_lock)
             {
-                previousSymbolRemapping = symbolRemapping;
-                symbolRemapping = new Dictionary<ISymbolNode, ISymbolNode>((int)(1.05 * (previousSymbolRemapping?.Count ?? 0)));
+                if (_symbolRemapping != null)
+                    return;
 
-                foreach (IObjectDataDeduplicator deduplicator in _deduplicators)
+                Dictionary<ISymbolNode, ISymbolNode> previousSymbolRemapping;
+                Dictionary<ISymbolNode, ISymbolNode> symbolRemapping = null;
+
+                do
                 {
-                    deduplicator.DeduplicatePass(factory, previousSymbolRemapping, symbolRemapping);
-                }
-            } while (!MappingsEqual(previousSymbolRemapping, symbolRemapping));
+                    previousSymbolRemapping = symbolRemapping;
+                    symbolRemapping = new Dictionary<ISymbolNode, ISymbolNode>((int)(1.05 * (previousSymbolRemapping?.Count ?? 0)));
 
-            _symbolRemapping = symbolRemapping;
+                    foreach (IObjectDataDeduplicator deduplicator in _deduplicators)
+                    {
+                        deduplicator.DeduplicatePass(factory, previousSymbolRemapping, symbolRemapping);
+                    }
+                } while (!MappingsEqual(previousSymbolRemapping, symbolRemapping));
+
+                _symbolRemapping = symbolRemapping;
+            }
         }
 
         private static bool MappingsEqual(Dictionary<ISymbolNode, ISymbolNode> a, Dictionary<ISymbolNode, ISymbolNode> b)
@@ -82,7 +92,8 @@ namespace ILCompiler
             if (target is ISymbolNodeWithLinkage symbolWithLinkage)
                 target = symbolWithLinkage.NodeForLinkage(factory);
 
-            return _symbolRemapping.TryGetValue(target, out ISymbolNode result) ? result : original;
+            Dictionary<ISymbolNode, ISymbolNode> symbolRemapping = _symbolRemapping;
+            return symbolRemapping.TryGetValue(target, out ISymbolNode result) ? result : original;
         }
     }
 }

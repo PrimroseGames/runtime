@@ -12,6 +12,7 @@ using Internal.TypeSystem;
 using Internal.IL;
 
 using ILCompiler.Dataflow;
+using ILCompiler.DependencyAnalysisFramework;
 using ILCompiler.Logging;
 using ILLink.Shared;
 
@@ -84,8 +85,29 @@ namespace ILCompiler
         {
         }
 
+        [ThreadStatic]
+        private static int t_cachedComputationDepth;
+
+        // Marks code that builds a cached value: only its first reader logs, so a worker running ahead of the walk gives up there.
+        internal static void EnterCachedComputation() => t_cachedComputationDepth++;
+        internal static void ExitCachedComputation() => t_cachedComputationDepth--;
+
+        // Holds a log call made ahead of the dependency walk until the walk reaches the node.
+        private static void Defer(Action log)
+        {
+            if (t_cachedComputationDepth != 0)
+                SpeculativeExecution.Abandon();
+            SpeculativeExecution.Defer(log);
+        }
+
         public void LogMessage(string message)
         {
+            if (SpeculativeExecution.IsActive)
+            {
+                Defer(() => LogMessage(message));
+                return;
+            }
+
             MessageContainer? messageContainer = MessageContainer.CreateInfoMessage(message);
             if (messageContainer.HasValue)
                 _logWriter.WriteMessage(messageContainer.Value);
@@ -93,6 +115,12 @@ namespace ILCompiler
 
         public void LogWarning(string text, int code, MessageOrigin origin, string subcategory = MessageSubCategory.None)
         {
+            if (SpeculativeExecution.IsActive)
+            {
+                Defer(() => LogWarning(text, code, origin, subcategory));
+                return;
+            }
+
             MessageContainer? warning = MessageContainer.CreateWarningMessage(this, text, code, origin, subcategory);
             if (warning.HasValue)
             {
@@ -104,6 +132,12 @@ namespace ILCompiler
 
         public void LogWarning(MessageOrigin origin, DiagnosticId id, params string[] args)
         {
+            if (SpeculativeExecution.IsActive)
+            {
+                Defer(() => LogWarning(origin, id, args));
+                return;
+            }
+
             MessageContainer? warning = MessageContainer.CreateWarningMessage(this, origin, id, args);
             if (warning.HasValue)
             {
@@ -145,6 +179,12 @@ namespace ILCompiler
 
         public void LogError(string text, int code, string subcategory = MessageSubCategory.None, MessageOrigin? origin = null)
         {
+            if (SpeculativeExecution.IsActive)
+            {
+                Defer(() => LogError(text, code, subcategory, origin));
+                return;
+            }
+
             MessageContainer? error = MessageContainer.CreateErrorMessage(text, code, subcategory, origin);
             if (error.HasValue)
             {
@@ -155,6 +195,12 @@ namespace ILCompiler
 
         public void LogError(MessageOrigin? origin, DiagnosticId id, params string[] args)
         {
+            if (SpeculativeExecution.IsActive)
+            {
+                Defer(() => LogError(origin, id, args));
+                return;
+            }
+
             MessageContainer? error = MessageContainer.CreateErrorMessage(origin, id, args);
             if (error.HasValue)
             {

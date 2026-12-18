@@ -138,8 +138,8 @@ namespace ILCompiler
 
             MethodBodyDeduplicator methodBodyDeduplicator = _methodBodyFolding switch
             {
-                MethodBodyFoldingMode.Generic => new MethodBodyDeduplicator(genericsOnly: true),
-                MethodBodyFoldingMode.All => new MethodBodyDeduplicator(genericsOnly: false),
+                MethodBodyFoldingMode.Generic => new MethodBodyDeduplicator(genericsOnly: true, _parallelism),
+                MethodBodyFoldingMode.All => new MethodBodyDeduplicator(genericsOnly: false, _parallelism),
                 _ => null,
             };
 
